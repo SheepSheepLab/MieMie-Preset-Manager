@@ -1,167 +1,189 @@
+<div align="center">
+
+<img src="assets/preset-manager-icon.png" alt="MieMie Preset Manager Icon" width="88" height="88" />
+
 # MieMie Preset Manager · 咩咩预设管理
 
-> **1.2.2** 修复标签隔离影响正文美化的问题，精简默认隔离名单，略微压暗面板底色。正式安装包见 [GitHub Release](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.2.2)。Hub 0.9.0 起支持 Extension API2，机器包沿用 Package v1。运行与安装的独立验证见 [Hub API2 接入说明](docs/HUB-API2.md)。
+**更顺手的 SillyTavern 原生预设与提示词管理前端**
 
-浮球可在工具内调整大小并启用潜航模式。潜航后向屏幕内侧拉动可打开，原地长按约 0.9 秒可拖动。面板打开时位于浮球之上，窄屏会模糊背景并挡住下层点击。
+[![Release](https://img.shields.io/badge/Release-v1.2.2-6f42c1?style=flat-square&logo=github)](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.2.2)
+[![SillyTavern](https://img.shields.io/badge/SillyTavern-1.14%20--%201.19-2ea44f?style=flat-square)](docs/COMPATIBILITY.md)
+[![MieMie Hub](https://img.shields.io/badge/MieMie%20Hub-API%20v2-0969da?style=flat-square)](docs/HUB-API2.md)
+[![Package](https://img.shields.io/badge/Package-v1-54aeff?style=flat-square)](docs/HUB-API2.md)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
+[![Brand Policy](https://img.shields.io/badge/Brand%20Policy-v2.0-8250df?style=flat-square)](BRAND.md)
+[![更新公告](https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E5%85%AC%E5%91%8A-NOTICE.md-orange?style=flat-square)](NOTICE.md)
 
+[最快安装](#最快安装) · [项目特点](#项目特点) · [源码与构建](#源码与构建) · [文档索引](#文档索引) · [开源协议与品牌说明](#开源协议与品牌说明) · [更新公告](NOTICE.md)
 
+</div>
 
-SillyTavern Chat Completion Preset / Prompt Manager
+> **📢 最新公告（v1.2.2）**：修复开启「标签隔离」后影响正文美化的问题，默认隔离名单精简至 15 项，略微压暗面板底色。完整版本日志与升级注意事项请看 **[更新公告（NOTICE.md）](NOTICE.md)**。
 
-咩咩预设管理是 SillyTavern 原生 Chat Completion Preset 与 Prompt Manager 的管理前端，提供预设切换、导入导出、完整复制，以及 Prompt 编辑、排序和开关。同一份脚本共用 Core、UI 和 Hub Adapter，适配 PC / 手机及 Standalone / MieMie Hub。
+咩咩预设管理直接对接 SillyTavern 原生的 Chat Completion 预设与 Prompt Manager——**不发明私有格式、不破坏原始预设文件**，让你在电脑和手机上都能顺滑地切预设、改条目、管参数、玩转预设工具。同一份脚本同时支持独立悬浮运行和接入 MieMie Hub。
 
-MieMie Preset Manager is a frontend for SillyTavern's native Chat Completion presets and Prompt Manager. It preserves native data and does not introduce a proprietary preset format.
+---
 
-## 项目状态 / Status
+## 最快安装
 
-- 当前版本为 `1.2.2`。变更和正式附件见 [1.2.2 发行说明](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.2.2)。
-- [1.2.1 发行说明](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.2.1)记录了酒馆助手最大化上下文时误报原生预设未保存的修复。
-- [1.2.0 发行说明](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.2.0)记录了预设下载、低思考模式、世界运行报告引擎和按预设保存工具设置。
-- [1.1.0 发行说明](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.1.0)记录了 ST 1.14 至 1.19 兼容更新。
-- 已发布历史版本：`0.7.0`，GitHub **Stable Release**。批量迁移简化、单条目自动分类与独立窗口定位修复见 [Release 0.7.0](docs/RELEASE-0.7.0.md)；完整绑定规则见 [Binding](docs/PER-CHAT-PRESET-BINDING.md)。
-- **从 0.6.0 升级：保留有效的 binding-v2 聊天绑定。** 全局默认改变不影响已有有效绑定。仅从 0.5.1 及更早旧绑定系统升级时，旧绑定关系不迁移；该历史规则不适用于 0.6.0 → 0.7.0。
-- 官方上游：`SheepSheepLab/MieMie-Preset-Manager`。
-- Extension / Product ID：`miemie.preset-manager`；本分支 MieMie Hub Runtime API：`2`，正式 0.7.0 的 API1 记录保持历史范围。
-- 适配范围：原版 ST `1.14` 至 `1.19`，有启动时能力检查。1.1.0 按各系列官方标签与酒馆助手 4.11.3 验收。历史 Foundation 实机为 **ST 1.18.0 + Helper 4.11.2 + Hub 0.8.1 + Safari 26.6 / macOS 26.6**，只对应当时的 0.1.2 包。2026-10-08 新证据确认正式 **0.2.3 + ST 1.19.0 (`7e8663c`) + Helper 4.11.3** 的代表性桌面路径与 **iOS Simulator Mobile Safari** 操作；Owner 另确认移动长按排序、统一保存、刷新持久化、切换及普通列表滑动到底且不改变顺序。物理手机、完整补丁/第三方生态矩阵未验。
+### 方式一：通过 MieMie Hub 一键安装（推荐）
 
-正式需求见 [PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md)，协作规则见 [CONTRIBUTING.md](CONTRIBUTING.md)。实现边界见 [Compatibility Notes](docs/COMPATIBILITY.md)，自动测试结果及 18 项真实宿主验收清单见 [Testing](docs/TESTING.md)。未覆盖需求仍是待解决项。
+如果你的酒馆已经装了 **MieMie Hub `0.9.0+`**，直接在 Hub 扩展中心搜索或识别本仓库 `SheepSheepLab/MieMie-Preset-Manager`，点一下就能安装，后续有新版也能直接原地更新。
 
-此前 Foundation 交付包的实机已验证 Standalone / Hub 正式 PNG 入口、单实例、打开／关闭／重开、预设读取与切换、完整测试副本、Prompt 标题取消／保存、Toggle／复制／排序、导出及刷新持久化，草稿跨关闭和 Hub 停用／重新接入保留。11 份原始预设逐字未改变，未发现数据损坏。RH-01 曾出现一次 Hub 打开超时，根因未确认；后续同环境复核未再次复现，当前不作为 Foundation Merge blocker，继续观察。本阶段的统一保存与 Presentation 已通过 Maintainer Review；升版本前内容基线 SHA-256 为 `2c84664207849af59460b81c50cf4b46fedcbd16c255422e38f3720dad2b792a`。以上带环境记录的实机结果仍只适用于原 Foundation 包，不扩大为完整 Phase 1 或新版的全面实机验收。完整范围和证据见 [Real Host Validation](docs/REAL_HOST_VALIDATION.md)。
+- 接入 Hub 后，独立悬浮球会自动收起，统一从 Hub 打开「咩咩预设管理」，也可以按需开启原生快捷入口（详见 [Hub API2 接入说明](docs/HUB-API2.md)）。
 
-## 0.7.0 批量迁移、分类与窗口定位
+### 方式二：手动导入酒馆助手（Tavern Helper）
 
-无同名条目统一选择一次插入位置，只有同名项逐项核对；全部同名时直接进入核对。保持来源顺序，最终仍暂存并统一保存。单个符合已有标题规则的条目即可形成分类。独立悬浮球重复打开保持窗口位置，保留展开、收回及 Hero 动画。实现与测试见 [Batch Migration UX](docs/BATCH-MIGRATION-UX-DEVELOPMENT.md) 和 [Standalone Position](docs/STANDALONE-POSITION-DEVELOPMENT.md)。
+1. **先做备份**：导入前建议先导出一份常用预设作为备份。
+2. **下载正式安装包**：点击下载当前版本 [`MieMie-Preset-Manager-Extension-1.2.2.json`](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/download/v1.2.2/MieMie-Preset-Manager-Extension-1.2.2.json)（[查看 Release v1.2.2](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.2.2)）。
+3. **导入并启用**：打开 SillyTavern → **Tavern Helper（酒馆助手）全局脚本** → 导入该 JSON 并启用。**注意只启用一个预设管理实例**。
 
-## 0.6.0 每聊天绑定与生成可靠性
+### 上手小贴士与运行前提
 
-每个真实聊天保留独立预设绑定，默认只用于新聊天初始化与确认删除后的回退。原生切换双向同步，重命名、刷新与重启保持绑定，复制和新建聊天分别初始化。修复斜杠命令后发送阻断、工具续接误取消、自动上下文冲突及加载取消问题。Hub Esc 与未确认社区问题见 [Known Issues](docs/KNOWN-ISSUES.md)。
+- **浮球与潜航模式**：独立运行时，屏幕边缘会出现一个可拖动贴边的 64px 悬浮球（自动记忆停靠位置）。你可以在面板内调整浮球大小并开启**潜航模式**——潜航后往屏幕内侧轻拉即可打开面板，原地长按约 `0.9` 秒可拖动位置；面板打开时位于浮球上方，手机窄屏会自动模糊背景并防止误触下层。
+- **环境要求**：适配原版 SillyTavern `1.14` 至 `1.19` + Tavern Helper（酒馆助手）。无需安装 Node.js，不从外部 CDN 加载业务代码；启动时自动检测宿主能力，不兼容时会在写入前安全停止。
+- **历史版本与旧版升级**：如需旧版 API1 稳定版 `0.7.0`（[Release v0.7.0](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v0.7.0) · [仓库交付文件](delivery/MieMie-Preset-Manager-Extension-0.7.0.json)）或从 `0.2.0` / `0.5.1` 升级，请先阅读 [升级与迁移注意事项](NOTICE.md#️-升级与迁移注意事项)。
 
-## 0.5.1 条目预览优化（历史）
+---
 
-查看条目内容时，“返回迁移”不再默认高亮，键盘导航仍显示焦点。窄屏预览按迁移主页面宽高的 95% 居中显示；宽屏来源预览位于左侧、目标预览位于右侧。打开和关闭复用对比合并窗口的中心动画，保留父页面上下文。Owner 已完成人工 UI 验收；本轮没有新的 Safari Computer Use 实测。详见 [Release 0.5.1](docs/RELEASE-0.5.1.md)。
+## 项目特点
 
-## 0.5.0 条目迁移与批量合并
+> **核心亮点一览**：原生无损保存 · 统一草稿提交 · Emoji 自动分组与批量迁移 · 一聊一预设自动切换 · 按预设独立的工具箱与状态引擎 · PC / 手机双端顺手操作。
 
-从“更多预设操作 → 预设条目迁移”选择已保存的来源预设，目标保持当前预设。支持单选或多选条目、同名对比、仅覆盖提示词或覆盖全部受支持属性、不同名新增、顶部／底部／分类末尾插入，并保留原标题。来源始终只读；确认后进入 Dirty / Pending，最终通过主界面“保存修改”统一写入。取消当前草稿不会撤销此前已确认的待保存修改。
+### 1. 原生无损 & 统一保存，改预设更安心
 
-本版包含统一选择框、条目预览、分层子窗口、展开／收起动画、长列表及保存比较性能优化，以及 Standalone Escape 层级修复。正式范围、验证证据与限制见 [Release 0.5.0](docs/RELEASE-0.5.0.md)。Hub 模式暂时请使用界面上的返回、取消、关闭按钮，避免 Esc 使未确认草稿丢失。
+- **原样保留预设文件**：直接读写 SillyTavern 原生预设，只修改你动过的字段，写入后还会从磁盘回读核对；所有未知字段、模型配置和分组顺序都完整保留。
+- **草稿暂存，一键统一保存**：改提示词、拖顺序、开关条目、复制或删除都不会立刻写盘，等你全部调完，点一下分类右侧的**软盘图标（「保存修改」）**再统一同步到酒馆。关闭面板、切换预设或重新读取前都有未保存提醒，不怕误操作丢改动。
+- **清晰防误删机制**：条目支持复制、解锁移出发送顺序（保留定义，随时可重新挂接）和永久删除，并保守保护 Marker 与系统内建条目。
 
-## 0.2.3 兼容语义与界面调整（历史）
+<details>
+<summary>查看原生字段与操作语义细节</summary>
 
-0.2.3 收口 Owner 已完成真实使用验收的 Candidate：Copy／Detach／Delete 独立资格、原生一致的 Detach、保守的物理 Delete、Standalone／Shortcut 的固定本地 SVG 回退，以及统一的选中项定位菜单和滚动边缘阴影。升级前已从源码逐字重现 Owner 测试包。历史公开发行保留；本轮范围与验证见 [Release 0.2.3](docs/RELEASE-0.2.3.md)。2026-10-08 最终补验结论为 A：**18 PASS / 0 PARTIAL / 0 FAIL**。真实 MPM Export 文件、ST Native Re-import 及编辑后导出未知字段保留均通过；三阶段结构与语义一致，本样本无 Native 字段规范化变化。其余15项按原版本/证据范围复用。完整18项矩阵及结项依据见 [Final Closeout Review](docs/PHASE1-CLOSEOUT-0.2.3.md)。本次验收文档发布于 v0.2.3 Release 之后，不属于原 v0.2.3 Tag 的文档内容；历史 Tag 与 Release Assets 保持不变。Issue 的实时状态以 [Issue #1](https://github.com/SheepSheepLab/MieMie-Preset-Manager/issues/1) 为准。
+- 高级设置默认折叠，支持编辑原生 Role、Trigger、Position、Depth、Order 与 `forbid_overrides` 等字段；Marker 内容由酒馆自动生成，不作为普通文本编辑。
+- **Copy** 仅用于普通自定义条目；**Delete** 保守保护 Marker 及内建保留项；**Detach（解锁）** 按原生资格 `system_prompt === false` 仅移出当前发送顺序并保留定义与其他分组。完整边界见 [Compatibility Notes](docs/COMPATIBILITY.md)。
 
-## 安装当前版本
+</details>
 
-将 [MieMie-Preset-Manager-Extension-1.2.2.json](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/download/v1.2.2/MieMie-Preset-Manager-Extension-1.2.2.json) 导入 **Tavern Helper（酒馆助手）全局脚本**。历史 0.7.0 下载及说明如下。
+### 2. 顺手的预设管理、Emoji 自动分组与跨预设迁移
 
-[MieMie-Preset-Manager-Extension-0.7.0.json](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/download/v0.7.0/MieMie-Preset-Manager-Extension-0.7.0.json)
+- **预设一站式管理**：内置随选中项定位的页面内下拉菜单（不弹难用的系统原生选择器），支持导入（同名自动去重）、完整导出、完整复制、基于酒馆原始 Default 模板新建、重命名与删除。
+- **Emoji 前缀自动分组**：只要条目标题以 Emoji 开头（例如 `🧷卡原生思维链-规则`、`📕文风:FateZero`、`【📕文风】正文`），哪怕只有单个条目也能自动归类。支持电脑整卡拖拽、手机长按约 `350ms` 拖动、以及键盘 `Alt+↑/↓` 排序，分类内拖动不会打乱其他分类的位置。
+- **跨预设批量迁移**：在「更多预设操作 → 预设条目迁移」里以只读方式浏览来源预设，支持单选/多选搬运条目；无同名项一次选定插入位置（顶部/底部/分类末尾），同名项逐条对比并自由选择「仅覆盖提示词」或「覆盖全部受支持属性」，确认后进入主界面统一保存。
 
-[Release Notes](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v0.7.0) · [仓库交付文件](delivery/MieMie-Preset-Manager-Extension-0.7.0.json)
+### 3. 一个对话记住一个预设 & 参数面板
 
-1. 准备可恢复的预设备份，在目标酒馆的 Tavern Helper 脚本库中导入 JSON，只启用一个实例。
-2. 未运行兼容 Hub 时，点击 64px 正式 PNG 原生悬浮入口；它可拖动并贴靠左/右边，位置按比例保存。窗口从入口展开，底部“返回”收回窗口；入口持续保留，确实位于页面上方并遮挡关键操作时才避让；页面覆盖入口时保持条目对齐，内部 Dialog 沿用已验收交互。
-3. 本分支运行于 Hub Runtime API2：独立入口收起，从 Hub 打开“咩咩预设管理”；用户可开启通过 `registerNativeWindow` 注册的原生入口。蜂窝与 Native 共享 Controller／View／Panel，Hub 退出后按完成边界恢复 Standalone。历史 0.7.0 使用 API1／Shortcut，对应历史发行附件与记录。
-4. 按 [Testing](docs/TESTING.md) 在目标 ST 版本上验证，记录 ST commit、Tavern Helper 和 Hub 的实际版本。
+- **每聊天独立绑定**：每个单人或群聊窗口首次进入时会自动记住当时的默认预设，之后修改全局默认只会影响新开对话；与酒馆原生预设选择器双向同步，改名、刷新、重启都不会丢绑定，且在预设尚未安全应用或有未保存改动时自动保护生成流程（详见 [Per-Chat Binding](docs/PER-CHAT-PRESET-BINDING.md)）。
+- **常用参数随手调**：列表顶部的「预设参数设置」可快速调整上下文/回复长度、备选回复数、温度、频率/存在惩罚、Top P、流式输出、请求思维链与推理强度，并同样走统一保存流程。
 
-运行时需要宿主的原生预设管理器、事件总线、请求头、Chat Completion 设置，以及 Tavern Helper 的 `getTavernVersion()`、`builtin.promptManager`。缺少能力时在写入前停止。Hub 可选；不要求用户安装 Node.js，不从 CDN 加载业务代码。
+### 4. 按预设独立的「预设工具」与三大对话状态引擎
 
-当前版本使用实际 600×780 Clamp 应用窗口、正式 PNG Header 和底部“返回”，没有主窗口全屏遮罩。Native / Floating Presentation 来源、入口分工和验证范围见 [Application Presentation](docs/APPLICATION-PRESENTATION.md) 与 [Presentation Review](docs/PRESENTATION-REVIEW.md)。
+「预设工具」与「预设参数设置」并排显示，**每个预设单独保存自己的开关与自定义提示词**：
 
-## 日常操作
+| 工具 / 引擎 | 能帮你做什么 |
+| --- | --- |
+| **标签隔离** | 避免思维链等正文以外的游离标签被正则误匹配，默认内置 15 项精简名单，支持按预设自定义添加。普通预设默认仅开启此项。 |
+| **低思考模式** | 在当前模型支持时自动选用已确认的最低推理档位，并关闭原生思维链回传。 |
+| **工具调用回复** | 在支持工具调用的 OpenAI / Custom（OpenAI 兼容）/ OpenRouter / Google AI Studio / Vertex AI 连接上，通过工具完整接收整条回复后再还原显示。 |
+| **好感度引擎** | 自动识别预设中的方括号区块与分隔线，按规则结算本回合变动并写回完整名单；复制到新对话开场白即可继承，重生成与续写自动衔接状态。 |
+| **状态栏引擎** | 首次生成完整状态栏，后续按条目标题增量合并变化，增量提示词可自由编辑。 |
+| **世界运行报告引擎** | 首次生成完整报告，后续按 `【模块标题】` 增量合并变化，增量提示词同样可编辑。 |
+| **拼音 / Unicode 转义** | 本机将最新用户消息转为无声调拼音（聊天记录保留原文），或对上下文做 Unicode 转义并可选「编码回复」自动解码还原（两者互斥）。 |
+| **官方预设下载** | 在「更多预设操作 → 预设下载」浏览官方预设、配套正则、发布日期与更新日志，支持一键下载并绑定正则，导入前自动校验文件大小与 SHA-256。 |
 
-顶部显示实际当前预设。选择框使用与参数设置一致的页面内下拉菜单，不调用系统选择窗口；展开按当前选中行定位，保持原顺序，边界不足时自动调整高度与滚动。导入和完整复制会先保存、回读，再切换到新预设；同名导入生成唯一名称。更多菜单提供完整导出、复制当前预设、新建、重命名和删除。新建使用酒馆随版本附带的原始 Default 模板，包含默认条目、正文、顺序、启用状态和生成参数。切换时是否同时应用模板里的 API 配置，由酒馆原生「将预设与 API 配置绑定」开关决定。
+> 带有「📜说明」和 SheepSheep 署名的咩咩预设默认启用「低思考模式」「工具调用回复」与三大对话状态引擎；若未填写最大回复长度，默认使用 `64000`（已有设置优先）。
 
-「预设工具」与「预设参数设置」并排显示，每个预设独立保存工具设置。「发送消息转拼音」默认关闭。开启后，酒馆聊天补全的常规回复会在发送前将最新一条可识别的用户消息转成无声调拼音。聊天记录保留原文，转换在本机完成。
+### 5. 多端体验与数据隐私提醒
 
-同一张工具卡也提供「上下文 Unicode 转义」。它逐条编码已组装的聊天补全文本，包括预设和历史消息。拼音和 Unicode 一次启用一种，Unicode 默认回复原文。选用「编码回复」时，收到完整的 JSON 字符串后先解码，再进入酒馆的正则、显示和保存流程。使用流式连接时，编码回复会在收完后一次显示。编码会增加上下文和回复的 token 用量。
+- **PC & 手机双端打磨**：采用自适应浮窗布局（无主窗口全屏黑罩），针对手机窄屏、横屏安全区和软键盘弹出做过专门适配，主要按钮触控区均不小于 `44px`，切屏或旋转时保留当前编辑草稿。
+- **本地处理与导出提醒**：所有分组与编辑均在浏览器本地完成，仅通过当前酒馆宿主接口读写。**注意：导出功能会保留完整原始预设设置**（可能包含 `proxy_password`、`custom_include_headers` 或接口地址，不会自动脱敏），请妥善保管并在分享前自行检查。
 
-「工具调用回复」开启后，在支持工具调用的 OpenAI、Custom（OpenAI 兼容）、OpenRouter、Google AI Studio 或 Vertex AI 连接上，常规生成和重 Roll 会通过一个工具接收整条回复。脚本收齐后还原为普通回复，再交给对话状态工具及酒馆的显示和保存流程。现有预设可以直接使用。原生续写、同时生成多个候选、已有工具或指定结构化输出的请求沿用酒馆流程。普通文本回复可以照常显示，工具结果不完整且没有正文时会提示重试。
-
-「好感度引擎」识别预设里成对的方括号标题与分隔线。AI 提交变化，脚本按预设规则结算并把完整名单写回原有好感度区块。下一轮以当前对话中的最近有效名单为准。把带名单的原始回复复制到新对话开场白即可继承，名单随聊天文件删除。重生成使用该回合之前的名单，续写同一条回复时延续已有状态。启用时会等完整回复到齐再结算。
-
-「状态栏引擎」首次生成完整状态栏，后续按条目标题合并变化。「世界运行报告引擎」同样从完整报告开始，后续按 `【模块标题】` 合并变化。两者的增量提示词都可在预设工具中编辑。
-
-普通预设的工具设置默认只开启「标签隔离」。带有「📜说明」和 SheepSheep 署名的咩咩预设还默认开启「低思考模式」「工具调用回复」和三个对话状态引擎。低思考模式使用当前模型已确认的最低推理档位并关闭原生思维链回传。咩咩预设缺少最大回复长度时使用 64000，已设置的值优先。
-
-「更多预设操作 → 预设下载」提供官方预设、正则、发布日期和更新日志。可单独导入预设，或同时下载配套正则并绑定到新预设。单独下载正则时可保存原始 JSON 到浏览器下载位置，也可绑定到已有预设。已有规则时，下载的正则按顺序追加到末尾。
-
-主动打开管理器或点击「重新读取实际状态」时，以酒馆已保存的预设为准。原生界面有未保存修改时，管理器会重新应用已保存的内容，预设文件保持原样。管理器内的草稿仍有独立的保存与放弃流程。
-
-当前版本采用统一保存：Prompt 编辑窗口的“保存”只暂存本次编辑，取消丢弃本次编辑；条目排序、开关、复制、新增、解锁／挂接与删除先留在本地。分类右侧的软盘 SVG 保存图标（“保存修改”）在无改动时变暗，有改动时可用；点击后才统一同步酒馆并回读确认。“重新读取实际状态”在有未保存内容时确认放弃，读取成功后恢复实际数据；读取失败保留修改。关闭预设管理时也会提示未保存内容，选“是”丢弃，选“否”继续编辑。有未保存内容时须先保存或重新读取，再切换、导入、复制或导出预设。新增条目位于分类左侧。高级设置默认折叠，支持原生 Role、Trigger、Position、Depth、Order 和 `forbid_overrides` 等字段。未知字段保留；Marker 内容由酒馆生成，不作为普通文本编辑。“解锁”将可操作条目从当前发送顺序移出，保留定义；可重新挂接，或确认后永久删除。Copy 是 MPM 的便利功能，只允许普通自定义条目；物理 Delete 同样保守保护 Marker、内建／保留 identifier。Detach 则按固定原生资格 `system_prompt === false`，允许合法特殊条目仅移出当前顺序；定义、其他组和未知字段保留。三者独立，见 [Compatibility](docs/COMPATIBILITY.md)。
-
-整张卡片的非交互区域都可拖动；手机长按约 350ms 后拖动，正常滑动不提交排序。键盘聚焦卡片后可用 Alt+↑/↓ 排序。自动分组要求分类前缀以 Emoji 开头，例如 `🧷卡原生思维链-规则`、`📕文风:FateZero` 或 `【📕文风】正文`。符合规则的单个条目也会形成分类。分类在浏览器内计算，分类内排序只置换该分类原有位置。
-
-界面包含窄屏、低高度横屏、安全区和 `visualViewport` 布局处理，主要按钮触控区域至少约 44px。尺寸变化保留编辑草稿、焦点和选区；编辑区滚动，保存按钮位于编辑窗口底部。旋转时取消正在进行的拖动。实际 iOS Simulator Mobile Safari 已验证软件键盘、编辑保存/取消、可见区域适配及基础旋转，Owner 另确认长按排序与刷新持久化；普通触摸列表滑动由 Owner 补充确认；拖动期间旋转等未测细项保留原范围，不声称物理手机通过。
-
-## 对话绑定与预设参数
-
-0.6.0 采用“一个对话，记住一个预设”：每个单人或群聊文件首次进入时保存当时的默认预设。以后修改默认只影响新聊天，以及绑定预设已确认删除的聊天。选回默认预设仍保存独立绑定。酒馆原生选择与管理器双向同步：有聊天时更新此聊天，无聊天时更新默认；切换聊天中的原生自动选择不会覆盖已有绑定。重命名保留稳定 ID；已确认删除时，将默认正式写成该聊天的新绑定。网络失败不会当成删除。0.5.1 的旧绑定 namespace 保留但忽略，旧聊天首次进入按新规则初始化。
-
-有未保存修改时仍需先保存或放弃。预设内容由用户自由编辑，绑定不冻结内容，也不创建隐藏副本。生成前检查当前聊天与预设，但不再使用 STARTED / ENDED 累计计数；斜杠命令提前结束、合法工具续接不会因计数残留而永久阻断。异常会显示原因，恢复连接后可重新读取并继续。
-
-列表顶部的“预设参数设置”可编辑上下文/回复长度、备选回复数量、温度、频率/存在惩罚、Top P、流式、请求思维链和推理强度。它随列表滚动，不参加 Prompt 排序。推理强度与顶部预设选择共用选中项定位浮层，保持原顺序及高亮，展开不挤动设置内容。推理选项高度和展开位置随选中项及可用空间自适应，不固定显示数量；两个菜单的边缘阴影随可滚动内容出现／消失，预设菜单保留原有高度和展开位置。设置窗口“保存”先暂存，分类右侧软盘再统一写入；取消不写入。仅缺失字段在明确确认时补默认，已有 0、false 和未知枚举保持原值；具体默认和原生限制见 [Compatibility](docs/COMPATIBILITY.md)。
-
-自动对话切换遇到已授权的预设内嵌正则时，尝试用原生消息显示接口更新可见内容，减少重复重载提示。首次授权、手动切换和其他通知不变；无法安全刷新时保留原生提示，不改写聊天内容。原生 Chat Completion 生成在预设应用中、未保存或尚未安全确认时被阻止；绕过原生 Generate 的扩展直接请求不在该保护范围。详见 [Binding](docs/PER-CHAT-PRESET-BINDING.md)。
-
-## 数据与隐私
-
-读取完整原生 Preset，修改目标字段后保存，不从简化模型重建 JSON。未知字段、生成／模型配置及所有 `prompt_order` 分组保留。写入通过原生保存接口，随后从磁盘读取接口核对；外部切换、同名文件变化或未保存的原生设置可能阻止操作，并明确报告保存与应用的实际结果。
-
-导出包含**完整原始设置**，可能含 `proxy_password`、`custom_include_headers`、连接地址或其他敏感字段；不会自动脱敏。导出文件和个人备份应作为私人数据保管，分享前另行检查。内存备份在停用脚本、关闭或刷新酒馆页面后清除。原生服务端没有跨请求事务，不能保证跨浏览器并发写入的绝对原子性。
-
-分类和编辑在浏览器本地处理，通过当前 ST 宿主的原生接口读写。「预设下载」请求公开目录、更新日志与附件。下载请求只包含公开条目标识。Hub 只接收清单与面板生命周期。宿主发送的模型请求由酒馆及其连接设置决定。
+---
 
 ## 源码与构建
 
-要求 Node.js `>=22`、npm。依赖版本由 `package-lock.json` 固定，在仓库根目录执行：
+### 环境要求
+
+- **Node.js** `>= 22`
+- **npm**（依赖版本由 `package-lock.json` 严格锁定）
+
+### 常用构建与测试命令
+
+在仓库根目录执行：
 
 ```sh
+# 1. 安装锁定依赖
 npm ci
+
+# 2. 严格 TypeScript 检查、Node 回归测试、打包交付产物与语法检查
 npm run build
+
+# 3. 校验 MieMie GitHub Extension Package v1 契约与安装/更新测试
 npm run test:package-v1
+
+# 4. 运行 Playwright 浏览器与移动端响应式测试（默认启动本机 Chrome）
 npm run test:browser
 ```
 
-`npm run build` 执行严格 TypeScript 检查、Node 测试、脚本打包和语法检查。`npm test` 只转译并运行 Node 测试；`npm run check` 只检查生产源码类型。浏览器测试使用 Playwright `1.62.1`，默认启动本机 Chrome；使用 Playwright Chromium 的方法见 [Testing](docs/TESTING.md)。
+其他常用命令：
 
-构建输出位于 `delivery/`。从 **0.2.1** 开始提供 MieMie GitHub Extension Package v1：正式 `manifest.json`、ASCII 文件名 Extension JSON、`MieMie-Extension-update.json` 和 `SHA256SUMS` 均由构建生成或校验。兼容 Hub 可以从本仓库识别、安装、检查更新，并对后续符合 Package v1 的版本原地更新。自动契约与隔离真实 ST / Helper 的包安装、更新及持久回读已有验证；本轮重点覆盖正式 0.5.0 → 0.5.1 的启用与停用实例。测试范围、公开网络复核及浏览器限制见对应 Release Notes；不据此宣称所有浏览器 CORS 或第三方环境均已验收。Managed Package 与 Hub Runtime 接入是两项独立能力。
+- `npm test`：仅转译并运行 Node 单元测试。
+- `npm run check`：仅执行生产源码 TypeScript 类型检查。
+- 使用 Playwright 内置 Chromium 运行浏览器测试及完整专项测试命令见 [Testing](docs/TESTING.md)。
 
-`manifest.json` 是发布与 Runtime Display Identity 的共同来源；Runtime 顶层图标仍使用内嵌正式 PNG，Launcher 短文本 fallback 为“预设”。Manifest author `SheepSheep` 表示 Founder / Project Initiator / official product author；`SheepSheepLab` 是官方 GitHub 开发、维护与发布命名空间。louisSSR 保留真实 Contributor 身份、贡献版权与提交记录。标准元数据只记录 Asset 名称、原始字节大小与 hash，下载来源由 GitHub Release API 决定。SHA256SUMS 是辅助检查，不能替代 GitHub digest。
+### 构建产物与源码结构
 
-**旧手动 0.2.0 迁移：** 当前 Hub 不识别缺少 repository 的旧身份行，不能安全自动升级此实例。先导出/备份旧脚本和重要预设，停用旧实例，在 Helper 中确认备份可恢复后手动移除旧脚本，再从 Hub 安装当前版本；不要同时启用两个实例，也不要依赖按名称猜身份。Hub 不会将旧脚本的 data 自动迁移给新实例；需要保留的设置应由用户依据备份核对。Preset Manager 的业务数据模型和预设保存位置没有改变。v0.2.0 Tag、Assets 和 Notes 保持历史原样。旧自定义 component manifest 已从当前构建中退休；它不是标准 Package v1。
+构建产物输出在 `delivery/`，遵循 **MieMie GitHub Extension Package v1** 规范，自动生成并校验 `manifest.json`、ASCII 文件名 Extension JSON、`MieMie-Extension-update.json` 与 `SHA256SUMS`。其中 `manifest.json` 是发布与运行时展示信息的唯一来源（Product ID：`miemie.preset-manager`，Hub API：`2`）；构建生成的 `preview.html` / `preview.js` 仅用于本地人工数据演示，不作为真实酒馆运行依据。
 
-`preset-manager.js`、`preview.js`、`preview.html` 由构建生成；预览使用人工演示数据和内存适配器，不能作为真实酒馆运行证据。当前 1.0.0 见 [正式发行说明](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.0.0)；历史发行说明见 [0.7.0](docs/RELEASE-0.7.0.md)；[0.6.0](docs/RELEASE-0.6.0.md)、[0.5.0](docs/RELEASE-0.5.0.md)；[0.2.3](docs/RELEASE-0.2.3.md)、[0.2.2](docs/RELEASE-0.2.2.md)、[0.2.1](docs/RELEASE-0.2.1.md) 保留历史范围。
+<details>
+<summary>📁 展开查看核心源码目录与模块职责</summary>
 
-| 文件 | 职责 |
+| 文件 / 目录 | 职责 |
 | --- | --- |
-| `contracts.ts` / `model.ts` | 原始对象类型、验证、分类与局部 Prompt 操作 |
-| `st-adapter.ts` | ST 能力检查、版本差异、磁盘回读、并发及失败处理 |
-| `controller.ts` | 草稿、互斥操作、状态与内存备份 |
-| `ui.ts` / `styles.ts` / `icons.ts` | PC／手机共用交互、样式与 SVG |
-| `dual-mode.ts` | 单个业务实例的 Hub／独立入口生命周期 |
-| `index.ts` | Tavern Helper 脚本启动与停用 |
-| `preview.ts` | 本地演示入口，不进入交付脚本 |
-| `build.cjs` / `tests/` | 构建、数据与宿主契约测试、浏览器检查 |
+| `contracts.ts` / `model.ts` | 原生数据结构类型、校验、自动分类与局部 Prompt 操作 |
+| `st-adapter.ts` | SillyTavern 宿主能力检查、版本适配、磁盘回读与并发保护 |
+| `controller.ts` | 草稿状态、互斥操作与内存备份 |
+| `ui.ts` / `styles.ts` / `icons.ts` | PC / 手机共用界面交互、样式与 SVG 图标 |
+| `dual-mode.ts` | 单业务实例的 MieMie Hub / 独立悬浮入口生命周期管理 |
+| `index.ts` | Tavern Helper 脚本启动与停用入口 |
+| `preview.ts` | 本地演示入口（不打包进交付脚本） |
+| `build.cjs` / `tests/` | 构建打包脚本、数据与宿主契约测试、Playwright 浏览器测试 |
 
-## 授权 / Licensing
+</details>
 
-软件代码采用 **GNU General Public License v3.0 or later**（SPDX：`GPL-3.0-or-later`）。[LICENSE](LICENSE) 保留完整、未修改的 GNU GPL v3 正文；本说明明确“或任何后续版本”选项。遵守 GPL 即可使用、修改、Fork、再分发、商业使用代码，并对自己的 GPL Fork 收费。软件不提供担保。
+---
 
-Software code is licensed under GNU GPL version 3 or, at your option, any later version, without warranty. Contributor authorship and copyright notices remain intact. Contributions remain copyright of their respective contributors unless otherwise stated.
+## 文档索引
 
-SheepSheep 是 Founder / Project Initiator；SheepSheepLab 是官方 GitHub 开发、维护与发布命名空间。社区 Contributor 保留自己的贡献者身份，包括 louisSSR 的真实历史贡献、版权与提交记录；品牌政策统一不改变贡献归属。
+| 分类 | 文档 | 说明 |
+| --- | --- | --- |
+| **更新与公告** | [NOTICE.md](NOTICE.md) | 版本更新公告、完整变更历史与旧版升级迁移指南 |
+| **规划与协作** | [PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md) · [CONTRIBUTING.md](CONTRIBUTING.md) | 产品需求规划与社区协作规范 |
+| **架构与能力** | [HUB-API2.md](docs/HUB-API2.md) · [PER-CHAT-PRESET-BINDING.md](docs/PER-CHAT-PRESET-BINDING.md) | Hub Runtime API2 接入规范、每聊天独立绑定规则 |
+| **呈现与交互** | [APPLICATION-PRESENTATION.md](docs/APPLICATION-PRESENTATION.md) · [PRESENTATION-REVIEW.md](docs/PRESENTATION-REVIEW.md) | Native / Floating 窗口呈现、入口分工与评审记录 |
+| **兼容与问题** | [COMPATIBILITY.md](docs/COMPATIBILITY.md) · [KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) | 宿主版本适配边界、原生语义限制与已知问题 |
+| **测试与验收** | [TESTING.md](docs/TESTING.md) · [REAL_HOST_VALIDATION.md](docs/REAL_HOST_VALIDATION.md) | 自动化测试清单、18 项真实宿主验收标准与实机证据 |
+| **协议与治理** | [LICENSE](LICENSE) · [BRAND.md](BRAND.md) · [ASSETS-LICENSE.md](ASSETS-LICENSE.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 开源协议、品牌政策、保留素材授权与第三方声明 |
 
-“咩咩”与“MieMie”是地位同级的中文、英文官方品牌，书写顺序不表示主次。品牌、Logo、角色形象及指定视觉资产不因代码采用 GPL 自动开放；当前 Reserved Asset 仅为 `assets/preset-manager-icon.png`，不排除整个 `assets/` 目录。该 PNG 内嵌为 Base64 也不意味着自动取得 GPL 素材授权。
+---
 
-第三方独立 Fork 应使用自己的产品名称、Logo、Icon 与主要视觉身份，明确第三方身份；未获单独素材授权时移除或替换保留 PNG。About / README / Credits 中真实的 “Based on MieMie Preset Manager” 和 “Compatible with MieMie Preset Manager” 等说明允许出现在免费或收费产品中，但不得暗示官方背书。免费原样转载含保留素材的官方包应保留声明并标明官方来源与转载者身份；默认素材许可不授权收费转售该含图包。以上品牌／素材边界不向 GPL 代码附加限制，历史发布版本按其发布时适用的许可处理。
+## 开源协议与品牌说明
 
-品牌与素材政策已同步至 **MieMie Brand Policy v2.0（2026-09-24 生效）**。详细范围见以下文件；第三方测试源码与夹具继续保留上游许可。
+### 软件代码许可
 
-- [品牌身份与正常引用规则](BRAND.md)
-- [指定 PNG 的来源与素材使用范围](ASSETS-LICENSE.md)
-- [第三方声明](THIRD_PARTY_NOTICES.md)
-- [测试夹具来源](tests/fixtures/README.md)
+本项目软件代码采用 **[GNU General Public License v3.0 or later](LICENSE)**（SPDX：`GPL-3.0-or-later`）。[LICENSE](LICENSE) 保留完整未修改的 GNU GPL v3 正文，本说明明确启用「或任何后续版本」选项。遵守 GPL 即可自由使用、修改、Fork、再分发、商业使用代码，并对自己的 GPL Fork 收费；软件不提供任何担保。
 
-## API2 新版候选审核
+*Software code is licensed under GNU GPL version 3 or, at your option, any later version, without warranty. Contributor authorship and copyright notices remain intact.*
 
-最低 Runtime 要求、Standalone 与 Package v1 边界见 [1.0.0 正式发行说明](https://github.com/SheepSheepLab/MieMie-Preset-Manager/releases/tag/v1.0.0)。开发候选的既有结果见 [API2 Pre-Main](docs/TESTING.md#api2-pre-main2026-10-20)，正式在线安装与更新另行验收。
+### 归属、品牌与保留素材边界
+
+- **官方身份与贡献归属**：**SheepSheep** 为 Founder / Project Initiator，**SheepSheepLab** 为官方 GitHub 开发、维护与发布命名空间。所有社区贡献者保留其真实署名、版权与提交记录（包括 **louisSSR** 的历史贡献与版权），品牌政策不改变贡献归属。
+- **品牌与保留素材（MieMie Brand Policy v2.0，2026-09-24 生效）**：「咩咩」与「MieMie」为地位同级的中英文官方品牌，品牌名称、Logo、角色形象及指定视觉资产不因代码采用 GPL 而自动开放。当前唯一 Reserved Asset 为 `assets/preset-manager-icon.png`（不排除整个 `assets/` 目录），其以 Base64 内嵌于产物中亦不代表自动授予 GPL 素材许可。
+- **Fork 与转载规则**：第三方独立 Fork 请使用自有名称、Logo、Icon 与主要视觉身份，并在未获单独授权时移除或替换上述保留 PNG；允许在 About / README / Credits 中如实标注 `"Based on MieMie Preset Manager"` 或 `"Compatible with MieMie Preset Manager"`（免费或收费产品均可，但不得暗示官方背书）。免费原样转载含保留素材的官方包须保留声明并标明官方来源与转载者身份；默认素材许可不授权收费转售该含图包。以上品牌与素材边界不对 GPL 代码附加限制。
+
+相关完整文件：
+
+- [LICENSE](LICENSE) — GNU GPL v3.0 or later 完整正文
+- [BRAND.md](BRAND.md) — 品牌身份与正常引用规则（MieMie Brand Policy v2.0）
+- [ASSETS-LICENSE.md](ASSETS-LICENSE.md) — 指定保留素材（`assets/preset-manager-icon.png`）来源与使用范围
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — 第三方依赖与声明
+- [tests/fixtures/README.md](tests/fixtures/README.md) — 测试夹具来源与上游许可
