@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { NativePrompt, PromptPatch } from './contracts';
 import { createFloatingPicker } from './floating-picker';
-import { EDITOR_ROLES, EDITOR_TRIGGERS } from './prompt-editor-fields';
+import { readInjectionNumber, EDITOR_ROLES, EDITOR_TRIGGERS } from './prompt-editor-fields';
 /** Official editor field schema in a stable, independently scrolling comparison pane. */
 export function mountMigrationEditor(doc:Document,parent:HTMLElement,side:'来源'|'目标',initial:NativePrompt,change:(patch:PromptPatch)=>void,overlay:HTMLElement=parent.closest('dialog')??parent){
   const form=doc.createElement('div');form.className='mm-migration-editor mm-migration-scroll';
@@ -24,7 +24,7 @@ export function mountMigrationEditor(doc:Document,parent:HTMLElement,side:'来�
   const details=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='高级设置';details.append(summary);const advanced=doc.createElement('div');advanced.className='mm-migration-advanced';
   picker('injection_position','插入位置（Position）',[['0','相对位置（Relative）'],['1','聊天中（In-Chat）']],advanced);
   const numeric=doc.createElement('div');numeric.className='mm-migration-field-row';
-  for(const [key,label]of [['injection_depth','深度（Depth）'],['injection_order','顺序（Order）']]as const){const input=doc.createElement('input');input.type='number';input.min='0';input.max='9999';input.step='1';input.placeholder='保留默认';input.setAttribute('aria-label',side+label);controls.set(key,input);input.oninput=()=>{input.setCustomValidity('');const number=Number(input.value);const valid=input.value!==''&&input.validity.valid&&Number.isSafeInteger(number);input.setCustomValidity(valid?'':'请填写 0 到 9999 的整数；要放弃本次修改，请取消编辑。');change({[key]:valid?number:Number.NaN});};numeric.append(field(label,input));updates.push((p,busy)=>{const value=p[key]===undefined?'':String(p[key]);if((p[key]===undefined||Number.isFinite(p[key]))&&input.value!==value){input.value=value;input.setCustomValidity('');}input.disabled=busy;});}advanced.append(numeric);
+  for(const [key,label]of [['injection_depth','深度（Depth）'],['injection_order','顺序（Order）']]as const){const input=doc.createElement('input');input.type='number';input.step='any';input.placeholder='保留默认';input.setAttribute('aria-label',side+label);controls.set(key,input);input.oninput=()=>change({[key]:readInjectionNumber(input,key)});numeric.append(field(label,input));updates.push((p,busy)=>{const value=p[key]===undefined?'':String(p[key]);if((p[key]===undefined||Number.isFinite(p[key]))&&input.value!==value){input.value=value;input.setCustomValidity('');}input.disabled=busy;});}advanced.append(numeric);
   const triggers=doc.createElement('div');triggers.className='mm-migration-checks';const title=doc.createElement('span');title.textContent='触发条件（空选表示全部）';advanced.append(title,triggers);
   const known=new Set<string>(EDITOR_TRIGGERS.map(([id])=>id));const values=[...EDITOR_TRIGGERS,...(initial.injection_trigger??[]).filter(id=>!known.has(id)).map(id=>[id,`保留触发值：${id}`]as const)];let selected=new Set(initial.injection_trigger??[]);
   for(const [id,label]of values){const input=doc.createElement('input');input.type='checkbox';input.setAttribute('aria-label',side+label);input.onchange=()=>{if(input.checked)selected.add(id);else selected.delete(id);change({injection_trigger:[...selected]});};triggers.append(field(label,input));updates.push((p,busy)=>{input.checked=(p.injection_trigger??[]).includes(id);input.disabled=busy||!known.has(id);});}

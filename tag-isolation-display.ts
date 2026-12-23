@@ -1,13 +1,16 @@
 // Copyright (C) 2026 SheepSheepLab
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { escapeIsolatedTags, scanPresetTags } from './tag-isolation';
+import { escapeIsolatedTags, scanPresetTags, type IsolationSelection } from './tag-isolation';
 import { projectAdaptiveMarkup, projectAdaptiveRow, type AdaptiveBlocks } from './adaptive-tag-rendering';
+import { isPendingNativeSwipe } from './native-swipe';
 
 type Message = {
   mes?: string;
   is_user?: boolean;
   is_system?: boolean;
+  swipe_id?: number;
+  swipes?: string[];
   extra?: { display_text?: string };
 };
 type FormatMessage = (text: string, message: { isUser: boolean; isSystem: boolean; isReasoning: boolean; messageId: number }) => string;
@@ -23,7 +26,7 @@ export interface DisplayContext {
   updateMessageBlock?(id: number, message: Message): void;
 }
 
-function projection(text: string, names?: readonly string[]) {
+function projection(text: string, names?: IsolationSelection) {
   if (!names || !text.includes('<')) return { text };
   const scan = scanPresetTags(text, names);
   if (!scan.isolated.length) return { text };
@@ -44,7 +47,7 @@ export function createTagIsolationDisplay(document: Document, context: () => Dis
   const available = modern || (typeof initial?.updateMessageBlock === 'function' && Boolean(document));
   const projected = new WeakSet<Element>();
   const pending = new Map<number, AdaptiveBlocks>();
-  let names: readonly string[] | undefined;
+  let names: IsolationSelection | undefined;
   let slot: Formatter[typeof activeProjection];
   const before: FormatMessage = (text, message) => {
     pending.delete(message.messageId);
@@ -59,7 +62,7 @@ export function createTagIsolationDisplay(document: Document, context: () => Dis
     return blocks ? projectAdaptiveMarkup(text, blocks) : text;
   };
 
-  function refresh(id?: number, previous?: readonly string[], reconfigure = false) {
+  function refresh(id?: number, previous?: IsolationSelection, reconfigure = false) {
     const ctx = context();
     if (!ctx?.updateMessageBlock || !document) return;
     const selector = Number.isSafeInteger(id) && id! >= 0 ? `#chat > .mes[mesid="${id}"]` : '#chat > .mes[mesid]';
@@ -67,6 +70,9 @@ export function createTagIsolationDisplay(document: Document, context: () => Dis
       if (row.querySelector('#curEditTextarea')) continue;
       const index = Number(row.getAttribute('mesid')), message = ctx.chat[index];
       if (!message || message.is_user || message.is_system) continue;
+      // The native right arrow selects the next slot before it has a reply.
+      // Until the candidate exists, mes still contains the previous reply.
+      if (isPendingNativeSwipe(message)) continue;
       const raw = message.extra?.display_text ?? message.mes;
       if (typeof raw !== 'string') continue;
       const guarded = projection(raw, names);
@@ -87,7 +93,7 @@ export function createTagIsolationDisplay(document: Document, context: () => Dis
 
   return {
     available, modern, refresh,
-    set(next: readonly string[] | undefined) {
+    set(next: IsolationSelection | undefined) {
       if (!available || (!names && !next)) return;
       const previous = names;
       names = next;

@@ -76,7 +76,8 @@ export function resolve(settings: GlobalBindingSettings, chat: ChatIdentity, bin
     mode: (chat.kind === 'none' ? 'no-chat' : owned ? override ? 'bound' : 'missing' : 'initializing') as BindingMode };
 }
 export function syncDirectory(settings: GlobalBindingSettings, supported: string[], names = supported): void {
-  for (const item of Object.values(settings.bindings)) if (!names.includes(item.nativeName)) item.tombstone = true;
+  const available = new Set(names);
+  for (const item of Object.values(settings.bindings)) if (!available.has(item.nativeName)) item.tombstone = true;
   const current = settings.defaultBindingId && settings.bindings[settings.defaultBindingId];
   if (current && !current.tombstone && !supported.includes(current.nativeName))
     throw Error('默认预设仍存在但无法安全读取，未将读取失败当作删除。');

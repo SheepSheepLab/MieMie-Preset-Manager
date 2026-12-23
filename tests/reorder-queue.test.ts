@@ -79,9 +79,9 @@ test('filtered local sorting keeps hidden slots, all group and entry metadata', 
   await c.saveChanges(); assert.deepEqual(f.raw.prompt_order[1], before.prompt_order[1]); assert.deepEqual(f.raw.futureRoot, before.futureRoot);
   for (const e of f.raw.prompt_order[0].order) assert.equal(e.meta, e.identifier); c.dispose();
 });
-test('stale gesture token cannot commit against newer local changes', async () => {
+test('a toggle during a drag re-resolves the row and preserves the edited toggle', async () => {
   const { f, c } = await setup(); const revision = c.revision(); await c.toggle('a'); await c.move('a', null, revision);
-  assert.deepEqual(ids(c), ['a', 'b', 'c', 'd']); assert.match(c.state.error, /拖动/); assert.equal(f.writes, 0); c.dispose();
+  assert.deepEqual(ids(c), ['b', 'c', 'd', 'a']); assert.equal(c.state.error, ''); assert.notEqual(c.rows().at(-1)!.enabled,c.state.snapshot!.raw.prompt_order[0].order[0].enabled); assert.equal(f.writes, 0); c.dispose();
 });
 test('returning order and toggle to baseline makes buttons clean without saving', async () => {
   const { f, c } = await setup(); await c.move('a', null, c.revision()); await c.move('a', 'b', c.revision()); assert.equal(c.state.dirty, false);
@@ -96,13 +96,18 @@ test('global Save includes open editor draft and preserves unknown fields', asyn
   const { f, c } = await setup(); c.edit('a'); c.draft({ content: 'changed' }); await c.saveChanges();
   assert.equal(f.writes, 1); assert.equal(f.raw.prompts[0].content, 'changed'); assert.deepEqual(f.raw.prompts[0].future, { keep: 'a' }); assert.equal(c.state.draft, null); c.dispose();
 });
+test('a whitespace title is preserved on native save without changing the prompt identifier', async () => {
+  const { f, c } = await setup(); c.edit('a'); c.draft({ name: ' ' }); await c.saveEdit();
+  assert.equal(c.state.draft, null); assert.equal(f.writes, 0); await c.saveChanges();
+  assert.equal(f.writes, 1); assert.equal(f.raw.prompts[0].identifier, 'a'); assert.equal(f.raw.prompts[0].name, ' '); c.dispose();
+});
 test('invalid editor draft remains open without a write; correcting then saving works', async () => {
-  const { f, c } = await setup(); c.edit('a'); c.draft({ name: ' ' }); await c.saveEdit(); assert(c.state.draft); assert.match(c.state.error, /标题/);
+  const { f, c } = await setup(); c.edit('a'); c.draft({ name: 5 as unknown as string }); await c.saveEdit(); assert(c.state.draft); assert.match(c.state.error, /标题/);
   await c.saveChanges(); assert.equal(f.writes, 0); c.draft({ name: 'valid' }); await c.saveChanges(); assert.equal(f.writes, 1); c.dispose();
 });
-test('preset switching, import, copy, rename, delete and export reject dirty session', async () => {
+test('preset switching, import, copy, rename, delete protect dirty session while export reads saved data', async () => {
   const { f, c } = await setup(); await c.toggle('a'); await c.select('B'); await c.copyPreset(); await c.newPreset('C'); await c.renamePreset('C'); await c.deletePreset(); await c.importText('C', JSON.stringify(f.raw));
-  await assert.rejects(c.exportText(), /保存修改/); assert.equal(f.selects, 0); assert.equal(f.writes, 0); assert.equal(c.state.snapshot!.name, 'A'); assert.equal(c.state.dirty, true); c.dispose();
+  assert.deepEqual(JSON.parse((await c.exportText()).text), f.raw); assert.equal(f.selects, 0); assert.equal(f.writes, 0); assert.equal(c.state.snapshot!.name, 'A'); assert.equal(c.state.dirty, true); c.dispose();
 });
 test('unchanged notification/read while dirty does not drop local order or editor draft', async () => {
   const { c } = await setup(); await c.move('a', null, c.revision()); c.edit('b'); c.draft({ content: 'pending' }); await c.refresh();

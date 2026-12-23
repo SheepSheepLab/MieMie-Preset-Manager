@@ -97,6 +97,8 @@ test('State engine uses the same valid status offsets only while isolation is se
   const previous = { mes: '<story_driver><status>假状态</status></story_driver>\n' + status };
   const messages = [{ role: 'system', content: '<status_format>\n<status>地点：值</status>\n</status_format>' }];
   assert.equal(prepareStatus(messages, [previous], undefined, assert.fail), undefined);
+  const off = { names: ['story_driver'], disabled: new Set(['status']) };
+  assert.equal(prepareStatus(messages, [previous], undefined, assert.fail, false, undefined, off), undefined);
   let warned = false;
   const apply = prepareStatus(messages, [previous], undefined, () => { warned = true; }, false, undefined, []);
   const broken = '<story_driver><status>误提</story_driver>\n' + scene + '\n<status>未闭合';
@@ -106,7 +108,7 @@ test('State engine uses the same valid status offsets only while isolation is se
   assert.equal(apply.finish(updated), updated);
 });
 
-test('Native rendering defaults on, scopes protection, persists explicit off and reuses callbacks', () => {
+test('Ordinary presets start without hooks, support explicit isolation and keep each saved choice', () => {
   const original = '<story_driver><quest_log></story_driver>\n<quest_log>有效</quest_log>';
   const store = new Map(), callbacks = new Map();
   const eventSource = new EventEmitter();
@@ -117,6 +119,10 @@ test('Native rendering defaults on, scopes protection, persists explicit off and
   };
   const tools = createPresetTools(host);
   assert(tools.tagIsolationAvailable);
+  assert.equal(tools.settings().tagIsolation, false);
+  assert.equal(callbacks.size, 0);
+  assert.equal(store.size, 0);
+  assert(tools.setSettings({ tagIsolation: true }));
   assert.equal(tools.settings().tagIsolation, true);
   assert.equal(callbacks.size, 2);
   const before = callbacks.get('beforeRegex');
@@ -171,14 +177,86 @@ test('Legacy rendering updates a display-only copy after a swipe and restores ra
     localStorage: { getItem: () => null, setItem() {} } };
   const tools = createPresetTools(host);
   assert.equal(writes.length, 0);
-  tools.setSettings({ customTags: ['status'] });
+  tools.setSettings({ tagIsolation: true, customTags: ['status'] });
   assert.deepEqual(writes.at(-1).message.extra, { unrelated: true, display_text: '&lt;status&gt;孤立' });
   assert.deepEqual(chat[0], { mes: '<status>孤立', extra: { unrelated: true } });
   chat[0] = { mes: '<story_driver><status>例</story_driver>' + status };
   eventSource.emit('swipe', 0);
   assert(writes.at(-1).message.extra.display_text.includes('&lt;status&gt;例'));
+  const legacyText = chat[0].mes;
+  chat[0] = { mes: legacyText, swipe_id: 1, swipes: [legacyText] };
+  const beforePending = writes.length;
+  eventSource.emit('swipe', 0);
+  assert.equal(writes.length, beforePending, 'the native placeholder stays intact until the swipe exists');
+  const streamText = '</status>新的正文';
+  chat[0].mes = streamText;
+  chat[0].swipes.push(streamText);
+  eventSource.emit('swipe', 0);
+  assert.equal(writes.at(-1).message.extra.display_text, '&lt;/status&gt;新的正文');
   tools.setSettings({ tagIsolation: false });
   assert.equal(writes.at(-1).message, chat[0]);
   tools.dispose();
   assert.equal(eventSource.listenerCount('swipe'), 0);
+});
+
+test('All built-ins default on, can be disabled independently, and remain scoped to the edited preset', () => {
+  const store = new Map(), hooks = new Map(), eventSource = new EventEmitter();
+  let selected = 'A';
+  const manager = { getSelectedPresetName: () => selected,
+    getCompletionPresetByName: name => name === 'A' ? { prompts: [{name:'📜说明',content:'—— SheepSheep'}] } : {} };
+  const context = { getPresetManager: () => manager, chat: [], eventSource, eventTypes: { PRESET_CHANGED:'switch' },
+    messageFormatter: { addHook(fn, { stage }) { assert(!hooks.has(stage)); hooks.set(stage, fn); } } };
+  const host = { SillyTavern:{getContext:()=>context}, localStorage:{
+    getItem:key=>store.get(key), setItem:(key,value)=>store.set(key,value) } };
+  let tools = createPresetTools(host);
+  const render = raw => hooks.get('beforeRegex')(raw, { messageId: 0 });
+  for (const tag of DEFAULT_ISOLATION_TAGS) {
+    const example = '<' + tag.toUpperCase() + '>';
+    const other = tag === 'wlog' ? 'status' : 'wlog';
+    const raw = example + '<' + other + '>';
+    assert(render(raw).startsWith('&lt;'));
+    assert(tools.setSettings({disabledBuiltinTags:[tag]}));
+    assert.equal(render(raw), example + '&lt;' + other + '&gt;');
+    assert(tools.setSettings({disabledBuiltinTags:[]}));
+    assert.equal(tools.settings().disabledBuiltinTags,undefined);
+  }
+  const raw = '<story_driver>提到 <status> <wlog> <quest></story_driver>' + status;
+  assert(tools.setSettings({customTags:['quest','STATUS'],disabledBuiltinTags:['status','story_driver']}));
+  const partial = raw.replace('<wlog> <quest>', '&lt;wlog&gt; &lt;quest&gt;');
+  assert.equal(render(raw),partial);
+  assert(tools.setSettings({tagIsolation:false}));assert.equal(render(raw),raw);
+  assert(tools.setSettings({tagIsolation:true}));assert.equal(render(raw),partial);
+  tools.dispose();tools=createPresetTools(host);assert.equal(render(raw),partial);
+  selected='B';eventSource.emit('switch');
+  assert.equal(tools.settings().tagIsolation,false);
+  assert.equal(render(raw),raw,'switching to an ordinary preset leaves even recognizable replies alone');
+  assert(tools.setSettings({tagIsolation:true}));
+  assert.equal(render(raw),raw.replace('<status> <wlog>', '&lt;status&gt; &lt;wlog&gt;'));
+  assert(tools.setSettings({disabledBuiltinTags:[...DEFAULT_ISOLATION_TAGS]}));
+  assert.equal(render(raw),raw,'the automatic format detector must respect all-off');
+  assert(tools.setSettings({customTags:['quest']}));
+  assert.equal(render(raw),raw.replace('<quest>','&lt;quest&gt;'));
+  selected='A';eventSource.emit('switch');assert.equal(render(raw),partial);
+  assert.equal(tools.settings().status,true,'the separate status engine is unaffected');
+  tools.dispose();
+});
+
+test('A visible legacy row immediately follows the saved selection without changing the message', () => {
+  const row={querySelector:()=>null,querySelectorAll:()=>[],getAttribute:()=> '0'};
+  const raw='<story_driver><status> <wlog></story_driver>'+status;
+  const original={mes:raw,swipes:[raw],swipe_id:0,extra:{kept:1}},writes=[];
+  const ctx={chat:[original],chatCompletionSettings:{preset_settings_openai:'A'},updateMessageBlock:(_,message)=>writes.push(message)};
+  const host={document:{querySelectorAll:()=>[row]},SillyTavern:{getContext:()=>ctx},localStorage:{getItem:()=>null,setItem(){}}};
+  const tools=createPresetTools(host);
+  const last=()=>writes.at(-1).extra.display_text;
+  assert.equal(writes.length,0,'opening with an unconfigured ordinary preset does not redraw messages');
+  assert(tools.setSettings({tagIsolation:true}));
+  assert(last().includes('&lt;status&gt; &lt;wlog&gt;'));
+  tools.setSettings({disabledBuiltinTags:['status']});
+  assert.equal(last(),raw.replace('<wlog>','&lt;wlog&gt;'));
+  tools.setSettings({disabledBuiltinTags:['status','wlog']});assert.equal(writes.at(-1),original);
+  tools.setSettings({disabledBuiltinTags:[]});
+  assert(last().includes('&lt;status&gt; &lt;wlog&gt;'));
+  assert.deepEqual(original,{mes:raw,swipes:[raw],swipe_id:0,extra:{kept:1}});
+  tools.dispose();
 });

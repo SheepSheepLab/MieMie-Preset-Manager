@@ -13,16 +13,115 @@ async function setup(t,version,preconfigure) {
   const f = await bindingNativeHost(version); preconfigure?.(f);
   const adapter = await createSTAdapter(f.host), host = createBindingHost(f.host);
   let controller; const binding = createPresetBinding(adapter,host,()=>controller?.state??{dirty:false,busy:false});
-  controller=createController(binding.adapter,binding); const off=controller.subscribe(()=>binding.workChanged());
+  controller=createController(binding.adapter,binding,undefined,()=>f.host.__miemieMultiplayerLobbyV1); const off=controller.subscribe(()=>binding.workChanged());
   t.after(()=>{off();binding.dispose();controller.dispose();f.cleanup();});
   await binding.start(); await controller.refresh();
   const settle=async()=>{await until(()=>['ready','error','paused-dirty'].includes(binding.state.status));await turn();await controller.refresh();};
   return {...f,adapter,hostAdapter:host,binding,controller,settle};
 }
+for (const version of ['1.18.0','1.19.0']) {
+  test(version+' room selection keeps an issued request alive and only applies the last choice',async t=>{
+    const f=await setup(t,version);
+    const pending=[];
+    f.host.__miemieMultiplayerLobbyV1={afterPresetTurn(cb){pending.push(cb);return true;}};
+    const fetch=f.generation.fetch, sent=Promise.withResolvers(), release=Promise.withResolvers();
+    f.generation.fetch=async (url,init)=>{sent.resolve(init);await release.promise;return fetch(url,init);};
+    const generating=f.generate();
+    const request=await sent.promise;
+    for(let i=0;i<5;i++){await f.controller.select('B');await f.controller.select('A');}
+    assert.equal(f.controller.state.nextPreset,undefined);
+    await f.controller.select('B');
+    f.controller.cancelOpen();
+    assert.equal(f.controller.state.nextPreset,'B');
+    assert.equal(pending.length,1);
+    assert.equal(f.controller.state.busy,false);
+    assert.equal(f.live.preset_settings_openai,'A');
+    assert.equal(request.signal.aborted,false);
+    release.resolve();await generating;
+    await pending[0](()=>true);await f.settle();
+    assert.equal(f.live.preset_settings_openai,'B');
+    assert.equal(f.controller.state.nextPreset,undefined);
+    await f.generate();
+    assert.deepEqual(f.controls.sent.map(row=>row.prompts[0].content),['A','B']);
+  });
+  test(version+' last room selection wins across native and manager pickers',async t=>{
+    const f=await setup(t,version);
+    const callbacks=[],choices=[];
+    f.host.__miemieMultiplayerLobbyV1={afterPresetTurn(cb){callbacks.push(cb);return true;}};
+    const apply=async name=>{choices.push(name);await f.manual(name);};
+    await f.controller.select('B');
+    assert.equal(f.controller.deferNativePreset('B',apply),true);
+    await f.controller.select('A');
+    await callbacks[0](()=>true);
+    assert.deepEqual(choices,[]);
+    assert.equal(f.live.preset_settings_openai,'A');
+    await f.controller.select('B');
+    f.controller.deferNativePreset('B',apply);
+    assert.equal(callbacks.length,2);
+    await callbacks[1](()=>true);await f.settle();
+    assert.deepEqual(choices,['B']);
+    assert.equal(f.live.preset_settings_openai,'B');
+  });
+  test(version+' a private draft begun after a queued room choice stays in its original preset',async t=>{
+    const f=await setup(t,version);
+    let finish;
+    f.host.__miemieMultiplayerLobbyV1={afterPresetTurn(cb){finish=cb;return true;}};
+    const b=structuredClone(f.records.get('B'));
+    await f.controller.select('B');
+    await f.controller.copyPrompt('custom');
+    const work=structuredClone(f.controller.state.pendingRaw);
+    assert.ok(work);
+    await finish(()=>true);
+    assert.equal(f.controller.state.error,'');
+    assert.equal(f.live.preset_settings_openai,'B');
+    assert.equal(f.controller.state.snapshot.name,'A');
+    assert.deepEqual(f.controller.state.pendingRaw,work);
+    await f.generate();
+    assert.equal(f.controls.sent[0].prompts[0].content,'B');
+    await f.controller.saveChanges();await f.settle();
+    assert.equal(f.controller.state.error,'');
+    assert.deepEqual(f.records.get('B'),b);
+    assert.deepEqual(f.records.get('A'),work);
+    assert.equal(f.live.preset_settings_openai,'B');
+    assert.equal(f.controller.state.snapshot.name,'B');
+    assert.equal(f.controller.state.dirty,false);
+  });
+  test(version+' a private draft begun during a room turn cannot overwrite a later file change',async t=>{
+    const f=await setup(t,version);
+    let finish;
+    f.host.__miemieMultiplayerLobbyV1={afterPresetTurn(cb){finish=cb;return true;}};
+    await f.controller.select('B');
+    await f.controller.copyPrompt('custom');
+    const draft=structuredClone(f.controller.state.pendingRaw);
+    await finish(()=>true);
+    assert.equal(f.live.preset_settings_openai,'B');
+    const other={...f.records.get('A'),extraField:'edit from another device'};
+    f.records.set('A',other);
+    await f.controller.saveChanges();
+    assert.match(f.controller.state.error,/未覆盖/);
+    assert.equal(f.controller.state.dirty,true);
+    assert.deepEqual(f.controller.state.pendingRaw,draft);
+    assert.deepEqual(f.records.get('A'),other);
+    assert.equal(f.live.preset_settings_openai,'B');
+  });
+  test(version+' leaving the room or changing chat supersedes a still queued selection',async t=>{
+    const f=await setup(t,version);
+    let finish;
+    f.host.__miemieMultiplayerLobbyV1={afterPresetTurn(cb){finish=cb;return true;}};
+    await f.controller.select('B');
+    await finish(()=>false);
+    assert.equal(f.controller.state.nextPreset,undefined);
+    await f.controller.select('B');
+    await f.changeChat('single','two');await f.settle();
+    await finish(()=>true);
+    assert.equal(f.controller.state.nextPreset,undefined);
+    assert.equal(f.live.preset_settings_openai,'A');
+  });
+}
 // Closeout policies operate on prompt raw data, never on preset binding identity.
 for (const version of ['1.18.0','1.19.0']) {
   for (const action of ['copy','detach','delete']) for (const finish of ['save','discard']) {
-    test(`Prompt ${action} ${version}: binding identity unchanged, dirty switch gated, ${finish} resolves latest chat`, async t => {
+    test(`Prompt ${action} ${version}: binding identity unchanged, ${finish} before changing chats, no delayed write`, async t => {
       const f=await setup(t,version);
       await f.controller.select('B');await f.settle();
       await f.changeChat('single','two');await f.settle(); // editing A; one overrides B
@@ -35,17 +134,22 @@ for (const version of ['1.18.0','1.19.0']) {
       const pending=structuredClone(f.controller.state.pendingRaw), anchor=structuredClone(f.controller.state.snapshot);
       assert.equal(writes(),startWrites);assert.equal(f.controls.settingsSaved,settings);assert.equal(f.controls.metadataSaved.length,metadata);
       assert.deepEqual(f.diskGlobal()[NS],registry);assert.deepEqual([...f.files],chats);assert.equal(f.binding.state.targetName,'A');
-      await f.changeChat('single','three');await f.changeChat('single','one');await f.settle(); // latest B only
-      assert.equal(f.binding.state.status,'paused-dirty');assert.deepEqual(f.controller.state.snapshot,anchor);
-      assert.deepEqual(f.controller.state.pendingRaw,pending);assert.equal(f.live.preset_settings_openai,'A');
-      await assert.rejects(f.generate());assert.equal(f.controls.sent.length,0);assert.equal(writes(),startWrites);
-      if(finish==='save')await f.controller.saveChanges();else f.controller.cancelChanges();
+      if(finish==='save'){await f.controller.saveChanges();await f.settle();}
+      await f.changeChat('single','three');await f.changeChat('single','one');await f.settle();
+      assert.equal(f.binding.state.status,'ready');assert.equal(f.controller.state.snapshot.name,'B');
+      assert.equal(f.controller.state.pendingRaw,null);assert.equal(f.controller.state.dirty,false);
+      assert.equal(f.live.preset_settings_openai,'B');assert.equal(f.binding.state.appliedName,'B');
+      await f.generate();assert.equal(f.controls.sent.length,1);assert.equal(writes(),startWrites+(finish==='save'?1:0));
+      const nativeSelectionCount=f.controls.changes.length;
+      await f.controller.saveChanges();f.controller.cancelChanges();
       await f.settle();assert.equal(f.controller.state.dirty,false);assert.equal(f.binding.state.status,'ready');
       assert.equal(f.binding.state.chat.filename,'one');assert.equal(f.binding.state.targetName,'B');assert.equal(f.live.preset_settings_openai,'B');
       assert.deepEqual(f.records.get('B'),b);assert.deepEqual(f.diskGlobal()[NS],registry);assert.deepEqual([...f.files],chats);
       assert.equal(writes(),startWrites+(finish==='save'?1:0));
       assert.deepEqual(f.records.get('A'),finish==='save'?pending:anchor.raw);
-      await f.generate();assert.equal(f.controls.sent.length,1);
+      assert.equal(f.controller.state.snapshot.name,'B');
+      assert.equal(f.controls.changes.length,nativeSelectionCount,'saving A must not switch away from B');
+      await f.generate();assert.equal(f.controls.sent.length,2);
     });
   }
   for(const attrs of [{marker:true},{identifier:'jailbreak'}]) {
@@ -61,12 +165,13 @@ for (const version of ['1.18.0','1.19.0']) {
       await f.controller.detach(id);assert.equal(f.controller.state.error,'');const pending=structuredClone(f.controller.state.pendingRaw);
       assert.deepEqual(pending.prompts,original.prompts);assert(f.controller.state.dirty);
       const held=f.gate('before');const saving=f.controller.saveChanges();await held.entered;
-      await assert.rejects(f.generate());assert.equal(f.controls.sent.length,0);
-      held.release();held.remove();await saving;await f.settle();
+      const duringSave=f.generate();await turn();assert.equal(f.controls.sent.length,0);
+      held.release();held.remove();await saving;await duringSave;await f.settle();
       assert.equal(f.controller.state.error,'');assert.equal(f.binding.state.status,'ready');assert.equal(f.binding.state.targetName,'A');
       assert.deepEqual(f.records.get('A'),pending);assert.deepEqual(f.controller.state.snapshot.raw,pending);
       assert.deepEqual(f.live.prompts,pending.prompts);assert.deepEqual(f.live.prompt_order,pending.prompt_order);assert.deepEqual(f.diskGlobal()[NS],registry);
-      await f.generate();assert.equal(f.controls.sent.length,1);
+      assert.equal(f.controls.sent.length,1);assert.deepEqual(f.controls.sent[0].prompts,pending.prompts);
+      await f.generate();assert.equal(f.controls.sent.length,2);
     });
   }
 }

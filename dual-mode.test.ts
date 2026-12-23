@@ -3,6 +3,7 @@
 // See LICENSE for terms; distributed without warranty.
 
 import { test } from 'node:test';
+import { createLauncherAppearance } from './launcher-appearance';
 import { getEventListeners } from 'node:events';
 import type { ManagerView } from './contracts';
 import { PRESET_MANAGER_MANIFEST, startDualMode } from './dual-mode';
@@ -207,7 +208,7 @@ export async function runDualModeTests() {
       !e.launchers()[0].hidden && e.panel.hiddenObservers.size === 0,
       'Closed panel must keep one visible native launcher without a visibility observer',
     );
-    assert(e.launchers()[0].style.width === '64px' && e.launchers()[0].style.top === '439.59999999999997px', 'Native launcher uses 64px and its own default Dock ratio');
+    assert(e.launchers()[0].style.width === '51.2px' && parseFloat(e.launchers()[0].style.top) === 10 + .6 * (800 - 20 - 51.2), 'Native launcher uses 51.2px and its own default Dock ratio');
     e.launchers()[0].dispatchEvent(new Event('click'));
     await flushNative();
     assert(e.counts().opened === 1, 'Standalone click must open shared view');
@@ -386,6 +387,24 @@ test('B2 Hub without a formal close capability safely falls back to Standalone',
 
 // Native geometry expectations deliberately replace the old 60px/hidden-orb
 // presentation. Business lifecycle assertions above remain unchanged.
+test('only legacy launcher size is reset, then the 51.2px base retains the new preference', () => {
+  const e = environment(), store = new Map<string, string>();
+  const key = 'miemie_preset_manager_launcher_appearance_v1';
+  e.host.localStorage = {getItem:(k:string)=>store.get(k) ?? null,setItem:(k:string,v:string)=>store.set(k,v)};
+  for (const old of [50, 75, 115, 150]) {
+    const original = JSON.stringify({size:old,tucked:true});
+    store.set(key,original);
+    const appearance = createLauncherAppearance(e.host);
+    assert(appearance.get().size === 100 && appearance.get().tucked, 'Keep Dive but discard legacy percentages');
+    assert(store.get(key) === original, 'No settings write on load');
+    for (const size of [75, 96, 125]) {
+      assert(appearance.set({size}), 'Setting a new percentage persists');
+      const restored = createLauncherAppearance(e.host).get();
+      assert(restored.size === size && restored.tucked, 'New percentages survive a reload');
+    }
+  }
+});
+
 test('native Dock threshold and persistence are isolated from other products', async () => {
   const e = environment(), storage = new Map<string,string>();
   e.host.localStorage = {getItem:(key:string)=>storage.get(key) ?? null,setItem:(key:string,value:string)=>storage.set(key,value)};
@@ -437,4 +456,211 @@ test('Standalone repeated open retains Native placement and avoids reopening the
   await e.requestClose(); e.launchers()[0].dispatchEvent(new Event('click')); await flushNative();
   assert(initializations === count + 1 && e.counts().opened === opened + 1, 'Hidden reopen still initializes and opens the View');
   await source.dispose();
+});
+
+test('Optional API2 notification lease is acquired for the active scope and withdrawn on handoff', async () => {
+  for (const capability of ['missing', 'false', 'throws', 'works']) {
+    const e = environment(), calls: string[] = [];
+    const handle = {
+      setForeground: () => true, upsertTask: () => true, finishTask: () => true, removeTask: () => true,
+      pushTemporary: () => true, upsertPanel: () => true, removePanel: () => true,
+      dispose: () => { calls.push('withdraw'); },
+    };
+    const h = hubMock();
+    const original = h.hub.extensions.provide;
+    h.hub.extensions.provide = (manifest, factory) => original(manifest, api => factory({
+      ...api,
+      ...(capability === 'missing' ? {} : {registerNotifications: () => {
+        calls.push('register');
+        if (capability === 'throws') throw new Error('optional failure');
+        return capability === 'false' ? false : handle;
+      }}),
+    }));
+    const source = startDualMode(e.host, e.frame, async () => {
+      calls.push('create');
+      return {view:e.view, setHubNoticeSource(lease) { calls.push(lease ? 'hub' : 'local'); },
+        dispose() { calls.push('dispose'); e.view.dispose(); }};
+    });
+    await source.settled();
+    e.host.__MieMieHub = h.hub;
+    e.emit('miemie:hub-ready', h.hub);
+    await source.settled();
+    const works = capability === 'works';
+    assert(calls.filter(type => type === 'register').length === (capability === 'missing' ? 0 : 1), 'Only advertised capability is registered');
+    assert(calls.includes('hub') === works && h.panels.length === 1, 'Only a successful lease moves notices; all activate the view');
+    if (works) assert(e.launchers().length === 0, 'Hub runtime owns the preset launcher');
+    delete e.host.__MieMieHub;
+    e.emit('miemie:hub-disposed', h.hub);
+    await source.settled();
+    assert(calls.filter(item => item === 'create').length === 1, 'Hot handoff keeps the active business');
+    assert(works ? calls.slice(-2).join(',') === 'withdraw,local' : !calls.includes('local'), 'Only an acquired lease is relinquished');
+    assert(e.launchers().length === 1, 'Standalone launcher comes back after complete Hub teardown');
+    const disposal = source.dispose();
+    assert(!e.host.__MieMiePresetManagerSource, 'Frame teardown erases its parent reference synchronously');
+    await disposal;
+    assert(calls.at(-1) === 'dispose', 'Physical shutdown disposes the business');
+  }
+});
+
+test('API2 accepts a disabled source without starting it and explicit disable never starts standalone', async () => {
+  const e = environment();
+  const instances: TestInstance[] = [];
+  let runtimeState = 'disabled', starts = 0, stops = 0, releases = 0, notificationDisposals = 0, localResumes = 0;
+  let factory: (api: unknown) => TestInstance;
+  let signal: AbortController;
+  const hub = {apiVersion:2, whenDisposed:Promise.resolve(), extensions:{
+    get: () => ({state:runtimeState}),
+    provide(_manifest:unknown, create: typeof factory) {
+      factory = create;
+      return {ok:true, ready:Promise.resolve({ok:true}), release() { releases++; }};
+    },
+  }};
+  async function enable() {
+    signal = new AbortController(); runtimeState = 'enabling';
+    const instance = factory({
+      signal:signal.signal, onCleanup() {}, attachPanel() {}, showPanel() {}, closePanel() {},
+      registerNotifications:()=>({
+        setForeground:()=>true, upsertTask:()=>true, finishTask:()=>true, removeTask:()=>true,
+        pushTemporary:()=>true, upsertPanel:()=>true, removePanel:()=>true, dispose() { notificationDisposals++; },
+      }),
+    });
+    instances.push(instance);
+    await instance.activate(); runtimeState = 'enabled';
+  }
+  e.host.__MieMieHub = hub;
+  const source = startDualMode(e.host, e.frame, async () => {
+    starts++;
+    const view = starts === 1 ? e.view : {...e.view, panel:e.panel.ownerDocument.createElement('section') as unknown as HTMLElement};
+    return {view, setHubNoticeSource(lease) { if (!lease) localResumes++; }, dispose() { stops++; }};
+  });
+  await source.settled();
+  assert(starts === 0 && e.launchers().length === 0, 'Disabled preference prevents even initial construction');
+  await enable();
+  assert(starts === 1 && stops === 0, 'Explicit enable constructs one business');
+  signal!.abort(); runtimeState = 'disabling';
+  await Promise.resolve();
+  assert(stops === 1 && notificationDisposals === 1 && localResumes === 0, 'Explicit disable clears without a local notification flash');
+  await enable();
+  assert(starts === 2, 'Re-enabling creates one fresh business');
+  signal!.abort(); runtimeState = 'uninstalling';
+  await Promise.resolve();
+  delete e.host.__MieMieHub;
+  e.emit('miemie:hub-disposed', hub);
+  await source.settled();
+  assert(starts === 2 && stops === 2 && releases === 1 && e.launchers().length === 0,
+    'Hub teardown cannot bypass previously disabled or uninstalled Runtime');
+  const work = source.dispose();
+  assert(e.host.__MieMiePresetManagerSource === undefined, 'Global source is removed immediately');
+  await work;
+  assert(instances.length === 2, 'No retired Session was activated again');
+});
+
+test('Physical iframe teardown immediately starts Hub source release even when it remains pending', async () => {
+  const e = environment(), h = hubMock({neverRelease:true});
+  e.host.__MieMieHub = h.hub;
+  const source = startDualMode(e.host, e.frame, e.view);
+  await source.settled();
+  e.frame.dispatchEvent(new Event('unload'));
+  assert(source.disposed && !e.host.__MieMiePresetManagerSource && h.releases() === 1,
+    'Frame teardown must retire source marker and begin Hub release before an async wait');
+  await source.settled();
+});
+
+function stagedHub() {
+  const mock = hubMock();
+  const activation = Promise.withResolvers<void>(), shutdown = Promise.withResolvers<void>();
+  const cleanup = Promise.withResolvers<void>();
+  const hub = { ...mock.hub, whenDisposed: shutdown.promise, extensions: {
+    ...mock.hub.extensions, get() { return { state: 'enabling' }; },
+    provide(...args: Parameters<typeof mock.hub.extensions.provide>) {
+      const lease = mock.hub.extensions.provide(...args);
+      return { ...lease, ready: Promise.all([lease.ready, activation.promise]).then(() => ({ ok: true })),
+        release() { lease.release?.(); return cleanup.promise; } };
+    },
+  }};
+  return { ...mock, hub, activation, shutdown, cleanup };
+}
+
+test('API2 a live slow source completes on its original Hub, even after 120 seconds', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const e=environment(), h=stagedHub();
+  e.host.__MieMieHub=h.hub;
+  const source=startDualMode(e.host,e.frame,e.view);
+  try {
+    await flushNative();
+    t.mock.timers.tick(121000); await flushNative();
+    assert(h.releases()===0 && e.launchers().length===0, 'Time alone must not withdraw a live activation or duplicate its entry');
+    h.activation.resolve();await source.settled();
+    h.instances[0].open({signal:h.controllers[0].signal,isCurrent:()=>true});
+    assert(e.counts().opened===1 && h.panels.length===1, 'The real completion must be accepted without a second enable');
+  } finally { h.activation.resolve();h.cleanup.resolve();h.shutdown.resolve();await source.dispose(); }
+});
+
+test('API2 replacement retires pending activation immediately and waits for the old Runtime',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const e=environment(), h=stagedHub(), next=stagedHub();
+  e.host.__MieMieHub=h.hub;
+  const source=startDualMode(e.host,e.frame,e.view);
+  try {
+    await flushNative(); e.host.__MieMieHub=next.hub; e.emit('miemie:hub-ready',next.hub);
+    await flushNative();
+    assert(h.releases()===1, 'A new owner must retire the old lease before its delayed ready callback');
+    h.cleanup.resolve();await flushNative(); t.mock.timers.tick(121000);await flushNative();
+    assert(next.instances.length===0 && e.launchers().length===0, 'Do not give the live View to two Runtimes');
+    h.shutdown.resolve();next.activation.resolve();await source.settled();
+    h.activation.resolve();await flushNative();
+    assert(next.panels[0]===e.view.panel&&next.releases()===0&&e.launchers().length===0,'Only the new Hub owns this same View');
+    h.instances[0].open({signal:h.controllers[0].signal,isCurrent:()=>true});
+    assert(!e.counts().opened,'An obsolete activation has no presentation rights');
+  } finally {
+    for(const s of [h,next]){s.activation.resolve(); s.cleanup.resolve(); s.shutdown.resolve();}
+    await source.dispose();
+  }
+});
+
+test('API2 source release and Hub disposal have actual completion boundaries, not a 1.5 s cut-off',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const e=environment(),h=stagedHub();
+  h.activation.resolve();e.host.__MieMieHub=h.hub;
+  const source=startDualMode(e.host,e.frame,e.view);
+  try {
+    await source.settled();delete e.host.__MieMieHub;e.emit('miemie:hub-disposed',h.hub);
+    await flushNative();
+    for (let i=0;i<2;i++){t.mock.timers.tick(121000);await flushNative();}
+    assert(h.releases()===1&&e.launchers().length===0,'No premature takeover while cleanup is in progress');
+    h.cleanup.resolve();await flushNative();
+    assert(e.launchers().length===0,'The Runtime has not finished disposing');
+    h.shutdown.resolve();await source.settled();
+    assert(e.launchers().length===1 && e.panel.isConnected,'The local entry must return once disposal completes');
+  }finally{h.cleanup.resolve();h.shutdown.resolve();await source.dispose();}
+});
+
+test('API2 fast re-enable does not re-register while the same ID is withdrawing',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const e=environment(),h=stagedHub();
+  h.activation.resolve();e.host.__MieMieHub=h.hub;
+  const old=startDualMode(e.host,e.frame,e.view);await old.settled();
+  const ending=old.dispose();
+  const replacement=startDualMode(e.host,e.frame,e.view);
+  try {
+    await flushNative();t.mock.timers.tick(121000);await flushNative();
+    assert(h.instances.length===1,'A second source would be rejected while the first one is still withdrawing');
+    h.cleanup.resolve();await ending;await replacement.settled();
+    assert(h.panels[1]===e.view.panel&&e.launchers().length===0&&h.releases()===1,'One lease must resume on the same Hub');
+  }finally{h.cleanup.resolve();h.shutdown.resolve();await replacement.dispose();}
+});
+
+test('API2 replacement needs both acknowledgements even if Hub disposal completes before source release',async()=>{
+  const e=environment(),h=stagedHub(),next=stagedHub();
+  e.host.__MieMieHub=h.hub;
+  h.activation.resolve();next.activation.resolve();
+  const source=startDualMode(e.host,e.frame,e.view);
+  try {
+    await source.settled();
+    e.host.__MieMieHub=next.hub;e.emit('miemie:hub-ready',next.hub);
+    await flushNative();h.shutdown.resolve();await flushNative();
+    assert(h.releases()===1 && !next.instances.length,'Do not take the old panel until source release finishes');
+    h.cleanup.resolve();await source.settled();
+    assert(next.panels[0]===e.view.panel,'The same View must follow the successful release');
+  }finally{for(const s of [h,next]){s.cleanup.resolve();s.shutdown.resolve();}await source.dispose();}
 });

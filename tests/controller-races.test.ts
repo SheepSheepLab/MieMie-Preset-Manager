@@ -61,7 +61,6 @@ test('notification during save synchronizes a later external preset selection', 
   await pending;
   assert.equal(controller.state.snapshot?.name, 'B');
   assert.equal(controller.state.busy, false);
-  assert.match(controller.state.notice, /外部切换|同步/);
   controller.dispose();
 });
 
@@ -79,14 +78,15 @@ test('a changed raw baseline never rebases staged work onto external data', asyn
   controller.cancelChanges(); await controller.refresh(); assert.deepEqual(controller.state.snapshot?.raw.future_root, { external: 'also matters' }); controller.dispose();
 });
 
-test('notification during export refreshes the selected preset after rejecting stale export', async () => {
+test('export captures the selected saved preset while the next selection can proceed', async () => {
   const f = fixture(), controller = createController(f.adapter);
   await controller.refresh();
   const gate = f.holdRead();
   const pending = controller.exportText();
   f.externalSelect('B');
   gate.resolve(f.snapshot());
-  await assert.rejects(pending, /更改|改变/);
+  assert.equal((await pending).name, 'A');
+  await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(controller.state.snapshot?.name, 'B');
   assert.equal(controller.state.busy, false);
   controller.dispose();

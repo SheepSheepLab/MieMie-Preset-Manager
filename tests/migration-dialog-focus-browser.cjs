@@ -42,10 +42,12 @@ async function run(browser, width, mode) {
     await settled(view);
     const state = await view.evaluate(e => {
       const s = getComputedStyle(e);
+      const expected = document.createElement('span').style;
+      expected.color = s.getPropertyValue('--mm-line').trim();
       return {
         name: e.getAttribute('aria-label'), focused: document.activeElement === e,
         focusVisible: e.matches(':focus-visible'), outlineStyle: s.outlineStyle,
-        outlineWidth: s.outlineWidth, border: s.border, shadow: s.boxShadow,
+        outlineWidth: s.outlineWidth, border: s.border, expectedBorder: `1px solid ${expected.color}`, shadow: s.boxShadow,
         defaultActionFocused: [...e.querySelectorAll('.mm-migration-actions button')]
           .some(b => b === document.activeElement)
       };
@@ -58,7 +60,7 @@ async function run(browser, width, mode) {
     if (expectedLabel) assert.equal(state.name, expectedLabel);
     assert.equal(state.focused, true);
     assert.equal(state.outlineStyle, 'none');
-    assert.equal(state.border, '1px solid rgb(91, 72, 127)');
+    assert.equal(state.border, state.expectedBorder);
     assert.notEqual(state.shadow, 'none');
     assert.equal(state.defaultActionFocused, false);
     if (mode === 'keyboard') assert.equal(state.focusVisible, true);
@@ -68,10 +70,12 @@ async function run(browser, width, mode) {
     await page.keyboard.press('Tab');
     const state = await active.evaluate(e => {
       const a = document.activeElement, s = getComputedStyle(a);
+      const expected = document.createElement('span').style;
+      expected.color = s.getPropertyValue('--mm-accent').trim();
       return { inside: a !== e && e.contains(a), visible: a.matches(':focus-visible'),
-        style: s.outlineStyle, width: s.outlineWidth, color: s.outlineColor };
+        style: s.outlineStyle, width: s.outlineWidth, themedColor: s.outlineColor === expected.color };
     });
-    assert.deepEqual(state, { inside: true, visible: true, style: 'solid', width: '2px', color: 'rgb(196, 154, 245)' });
+    assert.deepEqual(state, { inside: true, visible: true, style: 'solid', width: '2px', themedColor: true });
     check('Tab still shows the themed focus ring on an interactive control');
   }
   async function returned(view, name) {
@@ -79,8 +83,10 @@ async function run(browser, width, mode) {
     else {
       assert(await view.evaluate(e => {
         const a = document.activeElement, s = getComputedStyle(a);
+        const expected = document.createElement('span').style;
+        expected.color = s.getPropertyValue('--mm-accent').trim();
         return a !== e && e.contains(a) && a.matches(':focus-visible') &&
-          s.outlineStyle === 'solid' && s.outlineColor === 'rgb(196, 154, 245)' &&
+          s.outlineStyle === 'solid' && s.outlineColor === expected.color &&
           getComputedStyle(e).outlineStyle === 'none';
       }));
       check(`${name}: keyboard focus returns to the invoking control without a window outline`);

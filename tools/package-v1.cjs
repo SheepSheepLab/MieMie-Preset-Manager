@@ -25,7 +25,6 @@ function createPackage(manifest, code) {
   const metadata = {schemaVersion: 1, format: 'tavern-helper-script', productId: manifest.id, version, tag: 'v' + version,
     scriptId: SCRIPT_ID, manifest, asset: {name, size: bytes.length, sha256: hash(bytes)}, contentSha256: hash(Buffer.from(artifact.content, 'utf8'))};
   const outputs = {[name]: bytes, 'MieMie-Extension-update.json': encode(metadata), 'manifest.json': encode(manifest)};
-  if (bytes.length > 16 * 1024 * 1024 || outputs['MieMie-Extension-update.json'].length > 64 * 1024) throw Error('Hub Package v1 size limit exceeded');
   outputs.SHA256SUMS = Buffer.from(Object.entries(outputs).map(([file, data]) => `${hash(data)}  ${file}\n`).join(''));
   return {artifact, metadata, outputs};
 }

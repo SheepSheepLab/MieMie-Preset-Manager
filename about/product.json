@@ -1,0 +1,12 @@
+{
+  "theme": "manager",
+  "name": "咩咩预设管理",
+  "englishName": "MieMie Preset Manager",
+  "repository": "https://github.com/SheepSheepLab/MieMie-Preset-Manager",
+  "rights": "原文件署名包括 Copyright (C) 2026 louisSSR、Copyright (C) 2026 SheepSheepLab 和共同署名。版权按各文件及各自贡献保留。",
+  "copyright": "各项贡献的版权归相应权利人所有。",
+  "licenseTitles": {
+    "pinyin-pro-MIT.txt": "pinyin-pro · MIT",
+    "webpack-MIT.txt": "webpack · MIT"
+  }
+}

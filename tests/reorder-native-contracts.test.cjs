@@ -47,7 +47,7 @@ for (const baseline of fixtures.baselines) {
     const expected = copy(c.state.pendingRaw); await c.saveChanges();
     assert.equal(c.state.error, ''); assert.equal(c.state.dirty, false);
     assert.equal(f.controls.http.filter(r => r.pathname === '/api/presets/save').length, 1);
-    assert.equal(f.controls.http.filter(r => r.pathname === '/api/settings/get').length, 3);
+    assert.equal(f.controls.http.filter(r => r.pathname === '/api/settings/get').length, 0);
     assert.deepEqual(f.records.get('A'), expected); assert.deepEqual(c.state.snapshot.raw, expected);
     assert.deepEqual(expected.prompt_order[0], before.prompt_order[0]);
     assert.deepEqual(expected.prompts[1].future_prompt, before.prompts[1].future_prompt);

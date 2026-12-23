@@ -4,15 +4,24 @@
 import { createFloatingPicker } from './floating-picker';
 import { createIcon, type IconName } from './icons';
 import { createDialogMotion } from './dialog-motion';
+import { mountActionCapsule } from './action-capsule';
 import { fetchCatalog, fetchCatalogFile, fetchRelease, fetchReleases, releaseLink, type CatalogItem, type CatalogRelease } from './preset-catalog';
 import { parsePresetRegex } from './preset-regex';
-import type { ManagerController } from './contracts';
+import type { CatalogImportStage, ManagerController } from './contracts';
 
 const releaseDateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric',
 });
-type Destination = { companion?: CatalogItem; target?: string };
+type Destination = { fileOnly?: boolean; companion?: CatalogItem; target?: string };
 type Job = { request: AbortController; writing: boolean };
+const importStatus: Record<CatalogImportStage, string> = {
+  checking: '正在核对当前预设…',
+  saving: '正在保存预设…',
+  verifying: '正在核对保存的预设…',
+  retrying: '连接暂时中断，正在重新核对…',
+  applying: '正在应用预设…',
+  binding: '正在确认聊天绑定…',
+};
 
 export function createPresetDownload(doc: Document, id: string, trigger: HTMLElement,
   controller: ManagerController, onClose: (restoreFocus: boolean) => void) {
@@ -38,7 +47,7 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
     return time;
   }
   function makeDialog(title: string, dialogId: string, icon: IconName) {
-    const dialog = el('section', 'mm-dialog mm-download-dialog');
+    const dialog = el('section', 'mm-dialog mm-download-dialog mm-capsule-surface');
     dialog.id = dialogId;
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
@@ -50,10 +59,11 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
     label.tabIndex = -1;
     dialog.setAttribute('aria-labelledby', label.id);
     heading.append(mark, label);
-    const body = el('div', 'mm-dialog-body');
+    const body = el('div', 'mm-dialog-body mm-capsule-scroll');
     const actions = el('div', 'mm-dialog-actions');
-    dialog.append(heading, body, actions);
-    return { dialog, heading, body, actions, label, mark };
+    const dock = mountActionCapsule(actions);
+    dialog.append(heading, body, dock);
+    return { dialog, heading, body, actions, dock, label, mark };
   }
   const layer = el('div', 'mm-modal-layer mm-download-layer');
   layer.hidden = true;
@@ -63,8 +73,8 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
   const detail = makeDialog('', id + '-detail', 'link');
   detailLayer.append(detail.dialog);
   layer.append(catalog.dialog, detailLayer);
-  const catalogMotion = createDialogMotion(host, layer, catalog.dialog, [catalog.heading, catalog.body, catalog.actions]);
-  const detailMotion = createDialogMotion(host, detailLayer, detail.dialog, [detail.heading, detail.body, detail.actions]);
+  const catalogMotion = createDialogMotion(host, layer, catalog.dialog, [catalog.heading, catalog.body, catalog.dock]);
+  const detailMotion = createDialogMotion(host, detailLayer, detail.dialog, [detail.heading, detail.body, detail.dock]);
   const announcement = el('span', 'mm-download-announcement');
   announcement.setAttribute('role', 'status');
   catalog.actions.append(announcement, button('返回', 'mm-secondary', () => close(), 'back'));
@@ -88,7 +98,13 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
   const dates = new Map<HTMLSpanElement, CatalogItem>();
   let catalogRequest: AbortController | undefined;
   let detailRequest: AbortController | undefined;
-  let activeJob: Job | undefined;
+  const jobs=new Set<Job>();
+  const releaseFiles=new Set<()=>void>();
+  let writeTail=Promise.resolve();
+  function canImport(){
+    const state=controller.state;
+    return !!state.snapshot && !state.busy && !state.dirty && !state.conflict;
+  }
   let backToRow: HTMLButtonElement | undefined;
   let picker: ReturnType<typeof createFloatingPicker> | undefined;
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
@@ -119,7 +135,7 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
         const entries = items.filter(item => item.kind === kind);
         rows.replaceChildren(...(entries.length ? entries.map(makeRow) : [el('li', 'mm-download-empty', '暂无已发行的文件。')]));
       }
-      if (!mirrored) void fetchReleases(host, request.signal).then(result => {
+      if (!mirrored) void fetchReleases(host, request.signal, items.map(item => item.releaseId)).then(result => {
         if (!request.signal.aborted) for (const release of result) publishRelease(release);
       }).catch(() => { /* Logs can still be read individually. */ });
     }).catch(error => {
@@ -165,7 +181,7 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
     const action = button('下载', 'mm-download-row-action', () => {
       if (running) {
         if (!running.writing) running.request.abort();
-      } else if (!activeJob) {
+      } else {
         showDownload(item, action, start);
       }
     });
@@ -179,22 +195,24 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
       fill.style.transform = 'scaleX(' + value / 100 + ')';
       percent.textContent = value + '%';
     }
-    function finish(text: string, success = false) {
+    function finish(text: string, success = false, saveAttempted = false) {
       running = undefined;
       track.hidden = true;
       row.dataset.downloadState = success ? 'complete' : 'idle';
       subtitle.textContent = text;
       subtitle.title = text;
       action.disabled = false;
-      action.textContent = success ? '已完成' : '重试';
+      action.textContent = success ? '已完成' : saveAttempted ? '再次下载' : '重试';
       if (success) action.prepend(createIcon(doc, 'check'));
-      action.setAttribute('aria-label', (success ? '重新下载 ' : '重试下载 ') + item.name);
+      action.setAttribute('aria-label', (success || saveAttempted ? '重新下载 ' : '重试下载 ') + item.name);
       announcement.textContent = text;
     }
     async function start(destination: Destination) {
-      if (activeJob) return;
+      if (running) return;
       const job: Job = { request: new AbortController(), writing: false };
-      running = activeJob = job;
+      running=job; jobs.add(job);
+      const chat=controller.binding?.state.chat.key;
+      const nameAtStart=controller.state.snapshot?.name;
       const signal = job.request.signal;
       row.dataset.downloadState = 'running';
       track.hidden = false;
@@ -206,6 +224,7 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
       const files = destination.companion ? [item, destination.companion] : [item];
       const total = files.reduce((sum, file) => sum + file.size, 0);
       const loaded = files.map(() => 0);
+      let saveAttempted = false;
       try {
         const [bytes, companion] = await Promise.all(files.map((file, index) =>
           fetchCatalogFile(host, file, signal, count => {
@@ -214,38 +233,68 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
             paint(Math.min(99, Math.floor(100 * loaded.reduce((sum, size) => sum + size, 0) / total)));
           }, mirrored)));
         signal.throwIfAborted();
-        job.writing = true;
-        action.disabled = true;
-        action.setAttribute('aria-label', '正在处理 ' + item.name);
-        subtitle.textContent = item.kind === 'preset' ? '正在导入…' : destination.target ? '正在绑定…' : '正在保存文件…';
-        if (item.kind === 'preset') {
-          ensurePresetWrite();
-          const scripts = companion ? parsePresetRegex(textDecoder.decode(companion)) : undefined;
-          await controller.importText(item.name, textDecoder.decode(bytes), scripts);
-          if (controller.state.error) throw Error(controller.state.error);
-          const installed = controller.state.snapshot?.name ?? item.name;
-          finish(scripts ? '已导入并绑定正则 · ' + installed : '已导入 · ' + installed, true);
-        } else if (destination.target) {
-          ensurePresetWrite();
-          await controller.bindRegex(destination.target, parsePresetRegex(textDecoder.decode(bytes)));
-          if (controller.state.error) throw Error(controller.state.error);
-          finish('已添加到「' + destination.target + '」', true);
-        } else {
-          saveFile(bytes, item.filename);
-          finish('已下载文件', true);
+        if(destination.fileOnly || (item.kind==='regex'&&!destination.target)){
+          saveFile(bytes,item.filename);
+          finish('已下载文件',true);
+          return;
+        }
+        // Only writes share a queue. Other downloads, reading notes and the
+        // chat's native send path do not wait for this item's storage receipt.
+        const write=writeTail.then(async()=>{
+          signal.throwIfAborted();
+          job.writing=true;
+          action.disabled=true;
+          track.hidden=true;
+          action.textContent='处理中';
+          action.setAttribute('aria-label','正在处理 '+item.name);
+          if(item.kind==='preset'){
+            if(!canImport() || chat!==controller.binding?.state.chat.key || nameAtStart!==controller.state.snapshot?.name)
+              throw Error('当前聊天、预设或草稿已改变，未自动导入。');
+            subtitle.textContent='正在导入…';
+            const scripts=companion?parsePresetRegex(textDecoder.decode(companion)):undefined;
+            await controller.importText(item.name,textDecoder.decode(bytes),scripts,{
+              onStage(stage) {
+                if(stage==='saving')saveAttempted=true;
+                subtitle.textContent=importStatus[stage];
+              }
+            });
+            if(controller.state.error)throw Error(controller.state.error);
+            const installed=controller.state.snapshot?.name;
+            if(!installed||installed===nameAtStart)throw Error('预设文件已下载，导入结果尚未确认。');
+            finish(scripts?'已导入并绑定正则 · '+installed:'已导入 · '+installed,true);
+          }else if(destination.target){
+            const target=destination.target;
+            if(controller.canBindRegex?.(target)===false)throw Error('目标预设正在编辑或暂不支持绑定，未修改预设。');
+            subtitle.textContent='正在绑定…';
+            const other=target!==controller.state.snapshot?.name;
+            await controller.bindRegex(target,parsePresetRegex(textDecoder.decode(bytes)));
+            if(!other&&controller.state.error)throw Error(controller.state.error);
+            finish('已添加到「'+target+'」',true);
+          }
+        });
+        writeTail=write.catch(()=>{});
+        try {await write;} catch(error){
+          if(signal.aborted||layer.hidden)throw error;
+          // The verified bytes are still useful. Offer the untouched file
+          // without another request or an implicit retry of the write.
+          finish(message(error),false,saveAttempted);
+          const release=()=>{action.removeEventListener('click',offer,true);releaseFiles.delete(release);};
+          const offer=(event:MouseEvent)=>{
+            event.stopImmediatePropagation();
+            saveFile(bytes,item.filename);release();
+            finish('已下载文件，未重复执行导入或绑定',true);
+          };
+          releaseFiles.add(release);
+          action.textContent='保存文件'; action.setAttribute('aria-label','保存已下载文件 '+item.name);
+          action.addEventListener('click',offer,true);
         }
       } catch (error) {
-        finish(signal.aborted ? '已取消下载' : message(error));
+        finish(signal.aborted ? '已取消下载' : message(error), false, saveAttempted);
         job.request.abort();
       } finally {
-        if (activeJob === job) activeJob = undefined;
+        jobs.delete(job);
       }
     }
-  }
-
-  function ensurePresetWrite() {
-    const { busy, dirty, conflict, snapshot } = controller.state;
-    if (busy || dirty || conflict || !snapshot) throw Error('请先完成或保存当前预设操作，再重新下载。');
   }
 
   function saveFile(bytes: Uint8Array<ArrayBuffer>, filename: string) {
@@ -344,7 +393,7 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
     const field = el('div', 'mm-download-field');
     const pick = button('', 'mm-download-picker');
     detail.body.append(field);
-    function addDownloadOptions(title: string, labels: readonly [string, string], available: boolean, change: (include: boolean) => void) {
+    function addDownloadOptions(title: string, labels: readonly [string, string], available: boolean, change: (include: boolean) => void, initial=false) {
       const group = el('fieldset', 'mm-download-options');
       group.append(el('legend', '', title));
       const choices = el('div', 'mm-download-choices');
@@ -354,14 +403,15 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
         const radio = el('input');
         const secondary = index === 1;
         radio.type = 'radio';
-        radio.name = id + '-download-mode';
-        radio.checked = !secondary;
+        radio.name = id + '-download-mode-' + title;
+        radio.checked = initial===secondary;
         radio.disabled = secondary && !available;
         radio.addEventListener('change', () => { if (radio.checked) change(secondary); });
         option.append(radio, el('span', '', label));
         choices.append(option);
       }
       detail.body.insertBefore(group, field);
+      return group;
     }
     if (item.kind === 'preset') {
       const available = items.filter(candidate => candidate.kind === 'regex');
@@ -369,11 +419,16 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
       const candidates = matched.length ? matched : available.filter(candidate => !candidate.compatiblePresets.length);
       let selected = candidates.find(candidate => candidate.variant === 'standard')?.key ?? candidates[0]?.key ?? '';
       let include = false;
+      let apply=canImport();
       function describe() {
+        field.hidden=!apply;
+        options.hidden=!apply;
+        complete.textContent=apply?(include?'下载并捆绑正则':'下载并导入'):'下载文件';
         picker?.update(selected, !include || !candidates.length);
-        destination = { companion: include ? candidates.find(candidate => candidate.key === selected) : undefined };
+        destination = { fileOnly:!apply, companion: apply && include ? candidates.find(candidate => candidate.key === selected) : undefined };
       }
-      addDownloadOptions('下载内容', ['仅下载预设', '同时下载配套正则'], candidates.length > 0, value => {
+      addDownloadOptions('下载方式',['仅下载文件','导入并应用'],canImport(),value=>{apply=value;describe();},apply);
+      const options=addDownloadOptions('下载内容', ['仅预设', '同时捆绑配套正则'], candidates.length > 0, value => {
         include = value;
         describe();
       });
@@ -382,7 +437,7 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
         candidates.map(candidate => [candidate.key, candidate.name]), selected, value => { selected = value; describe(); });
       describe();
     } else {
-      const snapshot = controller.state.snapshot;
+      const snapshot = controller.presetSelection?.()??controller.state.snapshot;
       const presets = [...new Set(snapshot?.names ?? [])];
       let selected = snapshot && presets.includes(snapshot.name) ? snapshot.name : presets[0] ?? '';
       let bind = false;
@@ -407,6 +462,13 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
           setDownloadAction('下载文件');
           return;
         }
+        if(controller.canBindRegex?.(target)===false){
+          setDownloadAction('下载文件');
+          destination={fileOnly:true};
+          pick.title='当前目标暂不能绑定，可先下载正则文件。';
+          return;
+        }
+        pick.removeAttribute('title');
         setDownloadAction('读取中', true);
         const request = detailRequest = new AbortController();
         const showCount = (count?: number) => {
@@ -455,7 +517,8 @@ export function createPresetDownload(doc: Document, id: string, trigger: HTMLEle
     if (layer.hidden) return;
     hideDetail(false);
     catalogRequest?.abort();
-    if (!activeJob?.writing) activeJob?.request.abort();
+    for(const job of jobs)if(!job.writing)job.request.abort();
+    for(const release of releaseFiles)release();
     layer.hidden = true;
     catalog.dialog.inert = false;
     onClose(restoreFocus);

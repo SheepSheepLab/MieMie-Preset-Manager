@@ -5,12 +5,15 @@
 import type { PresetAdapter, RawPreset, Snapshot } from './contracts';
 import { createController } from './controller';
 import { createManagerView } from './ui';
+import { ICON } from './product-icon';
 import { startDualMode } from './dual-mode';
 import { createPresetBinding, type PresetBindingService } from './chat-preset-coordinator';
 import { same, type ChatIdentity } from './preset-binding';
 import type { BindingHost, HostEvent } from './chat-binding-host';
 import type { ManagerController } from './contracts';
 import { attachPresetRegex } from './preset-regex';
+import { createPresetTools } from './preset-tools';
+import { mountReplyNotice } from './reply-notice';
 
 const sample: RawPreset = {
   temperature: 0.8, openai_max_context: 200000, openai_max_tokens: 2048, n: 1, stream_openai: true, frequency_penalty: 0, presence_penalty: 0, top_p: 0.9, show_thoughts: true, reasoning_effort: 'auto', future_setting: { retained: true },
@@ -23,7 +26,7 @@ const sample: RawPreset = {
 };
 const presets = new Map<string, RawPreset>([['星夜 · 示例预设', structuredClone(sample)], ['轻量 · 示例预设', structuredClone(sample)]]);
 let selected = '星夜 · 示例预设';
-const snapshot = (): Snapshot => ({ name: selected, names: [...presets.keys()], raw: structuredClone(presets.get(selected)!), activeGroupId: 100001, revision: JSON.stringify([selected, presets.get(selected)]), version: 'offline-preview' });
+const snapshot = (): Snapshot => ({ name: selected, names: [...presets.keys()], raw: structuredClone(presets.get(selected) ?? {}) as RawPreset, activeGroupId: 100001, revision: JSON.stringify([selected, presets.get(selected)]), version: 'offline-preview' });
 const guard = (expected: Snapshot) => { if (snapshot().revision !== expected.revision) throw Error('预览状态已改变，请重读。'); };
 const adapter: PresetAdapter = {
   async read() { return snapshot(); },
@@ -47,7 +50,12 @@ const adapter: PresetAdapter = {
     return snapshot();
   },
   async rename(expected, name) { guard(expected); if (!name || presets.has(name)) throw Error('名称为空或已存在。'); presets.set(name, presets.get(selected)!); presets.delete(selected); selected = name; return snapshot(); },
-  async remove(expected) { guard(expected); if (presets.size < 2) throw Error('至少保留一个预设。'); presets.delete(selected); selected = [...presets.keys()][0]; return snapshot(); },
+  async remove(expected) {
+    guard(expected);
+    if (!presets.delete(selected)) throw Error('没有可删除的预设。');
+    selected = presets.keys().next().value ?? '';
+    return snapshot();
+  },
 };
 let controller: ManagerController;
 let binding: PresetBindingService | undefined;
@@ -78,7 +86,12 @@ if (new URLSearchParams(window.location.search).get('binding') === '1') {
       send({ kind: 'chat' });
     },
     async missing() { metadata.set(current.key, { schemaVersion: 2, presetBindingId: 'missing-synthetic-id', chatKey: current.key }); send({ kind: 'chat' }); },
-    async external() { selected = selected === '星夜 · 示例预设' ? '轻量 · 示例预设' : '星夜 · 示例预设'; send({ kind: 'preset', name: selected }); },
+    async external() {
+      const next = [...presets.keys()].find(name => name !== selected);
+      if (!next) return;
+      selected = next;
+      send({ kind: 'preset', name: selected });
+    },
     metadata: () => structuredClone(Object.fromEntries(metadata)), global: () => structuredClone(global),
   };
   Object.assign(window, { __MieMieBindingDemo: demo });
@@ -86,7 +99,7 @@ if (new URLSearchParams(window.location.search).get('binding') === '1') {
   demoBar.style.cssText = 'position:fixed;left:8px;top:8px;z-index:1;display:flex;gap:8px;flex-wrap:wrap;max-width:calc(100vw - 16px);font:12px system-ui';
   for (const [label, action] of [['无对话', () => demo.chat(null)], ['对话一', () => demo.chat('one')], ['对话二', () => demo.chat('two')],
     ['群聊', () => demo.chat('one', true)], ['绑定缺失', () => demo.missing()], ['原生切换', () => demo.external()]] as const) {
-    const button = document.createElement('button'); button.textContent = label; button.style.cssText = 'min-height:32px;color:#d5c9ee;background:#282035;border:1px solid #695477;border-radius:8px';
+    const button = document.createElement('button'); button.textContent = label; button.style.cssText = 'min-height:32px;color:#e4d9f7;background:#282035;border:1px solid #987da9;border-radius:8px';
     button.onclick = () => { void action(); }; demoBar.append(button);
   }
   document.body.append(demoBar);
@@ -105,10 +118,20 @@ if (new URLSearchParams(window.location.search).get('binding') === '1') {
     event.preventDefault();
   });
 }
-controller = createController(binding?.adapter ?? adapter, binding);
+const noticePreview = new URLSearchParams(location.search).has('notices');
+controller = createController(binding?.adapter ?? adapter, binding, () => previewTools?.noticeScope());
 if (binding) offWork = controller.subscribe(() => binding?.workChanged());
-const view = createManagerView(window, controller);
+const workflowPreview = new URLSearchParams(location.search).has('workflows');
+const previewHost = window as Window & Record<string, any>;
+if (workflowPreview || noticePreview) previewHost.SillyTavern = { getContext: () => ({
+  chatId: 'workflow-preview', mainApi: 'openai', chat: [], characterId: 0,
+  characters: [{ avatar: 'workflow-preview.png', name: '演示角色' }],
+  getPresetManager: () => ({ getSelectedPresetName: () => controller?.state.snapshot?.name }),
+}) };
+const previewTools = workflowPreview || noticePreview ? createPresetTools(previewHost) : undefined;
+const replyNotice = previewTools && mountReplyNotice(document, previewTools, ICON);
+const view = createManagerView(window, controller, previewTools);
 const dual = startDualMode(window as Window & Record<string, any>, window, view);
 if (binding) Object.assign((window as Window & Record<string, any>).__MieMieBindingDemo, { controller, view, source: dual });
 void (binding?.start() ?? Promise.resolve()).then(() => controller.refresh()).then(() => view.open());
-window.addEventListener('pagehide', () => { offWork?.(); binding?.dispose(); controller.dispose(); void dual.dispose().finally(() => view.dispose()); }, { once: true });
+window.addEventListener('pagehide', () => { replyNotice?.dispose(); previewTools?.dispose(); offWork?.(); binding?.dispose(); controller.dispose(); void dual.dispose().finally(() => view.dispose()); }, { once: true });

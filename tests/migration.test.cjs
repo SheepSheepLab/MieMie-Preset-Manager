@@ -22,7 +22,7 @@ test('exact title candidates include duplicate and unattached definitions withou
  assert.equal(m.matchingPrompts(target,source('📕A-ONE').raw.prompts[0]).length,0);
  const unicode=source('e\u0301');target.prompts.push(prompt('unicode','é'));assert.equal(m.matchingPrompts(target,unicode.raw.prompts[0]).length,0);
 });
-for(const title of [undefined,'','  '])test('missing/blank source title safely rejected '+JSON.stringify(title),()=>{const s=source();if(title===undefined)delete s.raw.prompts[0].name;else s.raw.prompts[0].name=title;assert.throws(()=>m.sourcePrompt(s,'old-id'),/标题/);});
+for(const title of [undefined,'','  '])test('missing/blank source title matched by stable ID only '+JSON.stringify(title),()=>{const s=source();if(title===undefined)delete s.raw.prompts[0].name;else s.raw.prompts[0].name=title;const item=m.sourcePrompt(s,'old-id');assert.equal(item.name,title);assert.deepEqual(m.matchingPrompts(raw(),item),[]);assert.deepEqual(m.matchingPrompts(s.raw,item),[item]);});
 for(const id of ['main','chatHistory'])test('protected new identities rejected '+id,()=>{const s=source();s.raw.prompts[0].identifier=id;s.raw.prompt_order[0].order[0].identifier=id;assert.throws(()=>m.insertPrompt(raw(),100001,s,id,'new',{kind:'top'}));});
 test('marker content rejects instead of inserting fallback',()=>assert.throws(()=>m.replaceContent(raw(),'chatHistory','new'),/保护/));
 for(const position of [{kind:'top'},{kind:'bottom'},{kind:'category',name:'📕A'}])test('insert '+JSON.stringify(position)+' changes only definition and active reference; title stays original',()=>{
@@ -36,8 +36,8 @@ test('category anchors include disabled and fragmented references; unattached ca
  assert.throws(()=>m.insertPrompt(raw(),100001,source(),'old-id','new',{kind:'category',name:'📎U'}),/没有/);
 });
 test('unattached source inserts enabled with safe unknown prompt object retained',()=>{const s=source();s.raw.prompt_order[0].order=[];const next=m.insertPrompt(raw(),100001,s,'old-id','new',{kind:'bottom'});assert.equal(next.prompt_order[1].order.at(-1).enabled,true);assert.deepEqual(next.prompts.at(-1).future_option,{keep:true});});
-test('unknown reference metadata refuses migration without loss',()=>{const s=source();s.raw.prompt_order[0].order[0].future=5;const before=copy(s);assert.throws(()=>m.insertPrompt(raw(),100001,s,'old-id','new',{kind:'top'}),/Metadata/);assert.deepEqual(s,before);});
-test('unknown identity-bearing/text fields refuse insertion, content-only still preserves target unknowns',()=>{for(const value of [{target:'old-id'},'opaque',{keep:'opaque'}]){const s=source();s.raw.prompts[0].third_party=value;assert.throws(()=>m.insertPrompt(raw(),100001,s,'old-id','new',{kind:'top'}),/第三方/);}});
+test('unknown reference metadata follows its selected entry without loss',()=>{const s=source();s.raw.prompt_order[0].order[0].future=5;const before=copy(s);const next=m.insertPrompt(raw(),100001,s,'old-id','new',{kind:'top'});assert.deepEqual(next.prompt_order[1].order[0],{identifier:'new',enabled:false,future:5});assert.deepEqual(s,before);});
+test('unknown identity-bearing/text fields remain opaque and untouched on insert',()=>{for(const value of [{target:'old-id'},'opaque',{keep:'opaque'}]){const s=source();s.raw.prompts[0].third_party=value;const next=m.insertPrompt(raw(),100001,s,'old-id','new',{kind:'top'});assert.deepEqual(next.prompts.at(-1),{...s.raw.prompts[0],identifier:'new'});}});
 function fake(){let selected='Target',writes=0,reads=0,sourceGate=null,readGate=null;
  const records=new Map([['Target',raw()],['Old',source('📕A-one').raw],['Other',source('Custom').raw]]);
  const snapshot=()=>({name:selected,names:[...records.keys()],raw:copy(records.get(selected)),activeGroupId:100001,revision:JSON.stringify([selected,records.get(selected)])});
@@ -62,6 +62,20 @@ test('source read latest-request wins and late closed result is ignored',async()
 test('close/dispose during async confirmation cannot stage or persist',async()=>{for(const dispose of [false,true]){const {f,c,m}=await setup();m.bridge();m.right('mine');let end;f.setReadGate(new Promise(r=>{end=r;}));const confirming=m.confirm();await new Promise(r=>setImmediate(r));if(dispose)c.dispose();else m.close();end();assert.equal(await confirming,false);assert.equal(f.writes,0);assert.equal(c.state.pendingRaw,null);}});
 test('existing editor and parameters drafts block entry without discarding',async()=>{const {c,m}=await setup();m.close();c.edit('a1');c.draft({content:'old draft'});assert.equal(await m.open(),false);assert.equal(c.state.draft.patch.content,'old draft');c.cancelEdit();c.editParameters();assert.equal(await m.open(),false);assert(c.state.parametersDraft);});
 
-test('unknown reference-like root keys refuse insertion even when their values are numeric or null',()=>{for(const [key,value] of [['linked_prompt_id',123],['external_ref',null]]){const s=source();s.raw.prompts[0][key]=value;const before=copy(s);assert.throws(()=>m.insertPrompt(raw(),100001,s,'old-id','new',{kind:'top'}),/第三方/);assert.deepEqual(s,before);}});
+test('unknown reference-like root keys preserved even when numeric or null',()=>{for(const [key,value] of [['linked_prompt_id',123],['external_ref',null]]){const s=source();s.raw.prompts[0][key]=value;const before=copy(s);const next=m.insertPrompt(raw(),100001,s,'old-id','new',{kind:'top'});assert.deepEqual(next.prompts.at(-1),{...s.raw.prompts[0],identifier:'new'});assert.deepEqual(s,before);}});
 
 test('long comparison input does not read native settings, clone the target or stage writes per character',async()=>{const {f,c,m}=await setup();m.bridge();const snapshot=c.state.snapshot.raw,before=copy(snapshot),reads=f.reads,large='x'.repeat(100000);for(let i=0;i<1000;i++){m.left(large+i);m.right(large+i);}assert.equal(f.reads,reads);assert.equal(f.writes,0);assert.equal(c.state.snapshot.raw,snapshot);assert.deepEqual(snapshot,before);assert.equal(c.state.pendingRaw,null);m.back();assert.equal(c.state.dirty,false);});
+
+test('a slow migration check has local state, can be dismissed, and never owns a later editor write',async()=>{
+  const {f,c,m}=await setup();m.bridge();m.right('do not stage');
+  let release;f.setSourceGate(new Promise(resolve=>{release=resolve;}));
+  const pending=m.confirm();
+  assert.equal(m.state.checking,true);assert.equal(c.state.busy,false);
+  assert.equal(await m.confirm(),false);
+  const exported=await c.exportText();
+  assert.deepEqual(JSON.parse(exported.text),f.records.get('Target'));
+  m.back();m.close();
+  assert.equal(m.state.checking,false);c.edit('a1');c.draft({content:'my local draft'});
+  release();assert.equal(await pending,false);
+  assert.equal(c.state.draft.patch.content,'my local draft');assert.equal(f.writes,0);
+});

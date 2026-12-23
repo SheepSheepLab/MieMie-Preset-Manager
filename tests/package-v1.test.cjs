@@ -41,3 +41,17 @@ test('Pinned Hub Package validator and upstream tests retain exact provenance by
   assert.equal(provenance.commit,'36aaec46282e67bd01b87035165977a40d23acc9');
   for(const [file,digest] of Object.entries(provenance.sha256)) assert.equal(hash(fs.readFileSync(path.join(dir,file))),digest,file);
 });
+
+test('the package producer keeps large scripts and long update descriptions verbatim', () => {
+  const rich = {...manifest, description: '说明'.repeat(12000) + '末尾'};
+  const code = '/*' + 'a'.repeat(16 * 1024 * 1024) + '*/console.log("tail");';
+  const {outputs, metadata} = createPackage(rich, code);
+  const update = outputs['MieMie-Extension-update.json'], bytes = outputs[metadata.asset.name];
+  assert.ok(update.length > 64 * 1024 && bytes.length > 16 * 1024 * 1024);
+  assert.deepEqual(JSON.parse(update).manifest, rich);
+  const content = JSON.parse(bytes).content;
+  assert.ok(content.endsWith(code));
+  assert.equal(metadata.asset.size, bytes.length);
+  assert.equal(metadata.asset.sha256, hash(bytes));
+  assert.equal(metadata.contentSha256, hash(Buffer.from(content)));
+});

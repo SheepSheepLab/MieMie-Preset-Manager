@@ -9,8 +9,11 @@ MieMie Reserved Assets Policy · Version 2.0 · Effective: 2026-09-24
 | 文件 | 来源与用途 | 授权状态 |
 | --- | --- | --- |
 | [assets/preset-manager-icon.png](assets/preset-manager-icon.png) | SheepSheep 于 2026-10-04 提供并指定用于「咩咩预设管理 / MieMie Preset Manager」的正式 Product Icon；Standalone 与 Hub 共用，构建后内嵌于交付脚本。 | Reserved Asset / Reserved Brand Asset；不采用 GPL，适用本素材说明。 |
+| [assets/story-director-icon.png](assets/story-director-icon.png) | SheepSheep 确认的故事导演正式图标，来源为 [故事导演原始 PNG](https://github.com/SheepSheepLab/MieMie-Story-Director/blob/5245b7823315fab88847a683fd792ae5a94359d9/assets/icon.png)。用于预设管理内故事导演入口与设置页。 | Reserved Asset / Reserved Brand Asset；适用[故事导演素材说明](https://github.com/SheepSheepLab/MieMie-Story-Director/blob/5245b7823315fab88847a683fd792ae5a94359d9/ASSETS-LICENSE.md)。 |
+| [assets/polisher-icon.png](assets/polisher-icon.png) | 咩咩角色润色工具正式图标，来源为 [润色工具原始 PNG](https://github.com/SheepSheepLab/MieMie-Polisher/blob/ed71c46952821b52dae68a5bac830d6f75aa009a/assets/icon.png)。用于预设管理内润色工具入口与设置页。 | Reserved Asset / Reserved Brand Asset；适用[润色工具素材说明](https://github.com/SheepSheepLab/MieMie-Polisher/blob/ed71c46952821b52dae68a5bac830d6f75aa009a/ASSETS-LICENSE.md)。 |
+| [assets/notice-avatar.png](assets/notice-avatar.png) | SheepSheep 于 2026-11-30 提供的像素角色素材，从正面帧裁取头部，用于预设管理 2.0.0 的聊天通知浮岛。 | Reserved Asset / Reserved Brand Asset；本次授权用于咩咩预设管理内展示，适用本素材说明。 |
 
-原始图片为 1254×1254 RGBA PNG，SHA-256 为 `2735ea7e6485e2c719680bad34a38573c14171ff38494803273a05dce7e12b53`。文件按原始字节纳入，未裁剪、重绘、改色、缩放或压缩；本次政策更新不修改图片文件。本记录据实保留 SheepSheep 提供与指定的来源，不虚构未提供的人类画师、第三方版权人或创作者署名，也不将 Hub 图片的生成来源推定为本图片的来源。当前没有另行纳入角色立绘、字体或其他美术资源。
+预设管理原始图标为 1254×1254 RGBA PNG，SHA-256 为 `2735ea7e6485e2c719680bad34a38573c14171ff38494803273a05dce7e12b53`。文件按原始字节纳入，未裁剪、重绘、改色、缩放或压缩；本次政策更新不修改图片文件。本记录据实保留 SheepSheep 提供与指定的来源，不虚构未提供的人类画师、第三方版权人或创作者署名，也不将 Hub 图片的生成来源推定为本图片的来源。预设管理中使用的故事导演与润色工具图标由各自 1254×1254 原图等比缩至 192×192，保留图案、配色与透明通道。
 
 软件代码采用 **GPL-3.0-or-later**，完整文本见 [LICENSE](LICENSE)，“or later”的选择见 [README.md](README.md)。`assets/` 中的 CSS、HTML、软件配置及其他软件代码继续适用 GPL；未来新增的美术文件应另行记录具体文件、来源及使用规则，不能仅凭位于同一目录就推定授权。软件贡献者的版权与来源记录保持不变。
 
@@ -42,7 +45,7 @@ About、Credits、README、许可及来源说明仍可如实保留“Based on Mi
 
 ## 含图发布包的边界
 
-当前构建会将 `assets/preset-manager-icon.png` 编码为 Base64 写入 Tavern Helper Extension JSON。编码或随包分发不意味着图片自动采用 GPL，本说明也不认定整个含图 JSON 已获得单一 GPL 授权。
+2.0.0 构建会将上表四张 PNG 编码为 Base64 写入 Tavern Helper Extension JSON。编码或随包分发不意味着图片自动采用 GPL，本说明也不认定整个含图 JSON 已获得单一 GPL 授权。
 
 软件与美术是否构成可分别授权的独立作品，需要结合具体分发形式判断。本文件记录素材范围和 SheepSheep 的授权意图，不创设“修改版 GPL”、GPL 例外条款或对所有组合分发情形的合法性保证。对外发布含图 JSON 时仍应核对组合许可边界；如需让整个发布包均可按 GPL 自由改作、再分发，应先采用相容许可的替代素材或另行明确素材授权。
 

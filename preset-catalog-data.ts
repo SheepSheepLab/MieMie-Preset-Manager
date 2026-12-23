@@ -5,7 +5,6 @@ const repository = 'SheepSheepLab/MieMie-Presets';
 const web = `https://github.com/${repository}/releases`;
 export const api = `https://api.github.com/repos/${repository}/releases`;
 export const raw = `https://raw.githubusercontent.com/${repository}`;
-const maxFileBytes = 8 * 1024 * 1024;
 export const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -59,7 +58,7 @@ export function parseCatalog(data: unknown): CatalogItem[] {
       for (const item of entry.variants) {
         if (!record(item) || typeof item.id !== 'string' || !/^[a-z0-9-]+$/.test(item.id) ||
             typeof item.name !== 'string' || !item.name.trim() || typeof item.size !== 'number' ||
-            !Number.isSafeInteger(item.size) || item.size <= 0 || item.size > maxFileBytes ||
+            !Number.isSafeInteger(item.size) || item.size <= 0 ||
             typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256) || !record(item.asset) ||
             typeof item.asset.name !== 'string' || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.json$/.test(item.asset.name)) {
           throw Error('下载目录包含无效的 JSON 附件记录。');

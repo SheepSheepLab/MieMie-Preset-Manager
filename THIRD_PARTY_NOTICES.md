@@ -43,7 +43,7 @@ MieMie Preset Manager 的项目代码按 [GPL-3.0-or-later](LICENSE) 提供，�
 
 SillyTavern 和 [Tavern Helper / JS-Slash-Runner](https://github.com/N0VI028/JS-Slash-Runner) 是宿主及接口参考来源，具体核对版本见 [兼容说明](docs/COMPATIBILITY.md)，SillyTavern 文件哈希见 [源码溯源记录](docs/source-provenance.json)。除上文列明的 SillyTavern 测试资料外，本项目没有随生产包分发这两个宿主的实现。
 
-当前分支 Hub 集成只使用公开 API2 生命周期、面板挂载、可选 Native Window 与 Back；下方固定 API1／Shortcut 测试来源仍是历史证据，不进入生产包。本项目不包含 Polisher 的业务实现、Extension JSON 或美术素材。
+当前分支 Hub 集成只使用公开 API2 生命周期、面板挂载、可选 Native Window 与 Back；下方固定 API1／Shortcut 测试来源仍是历史证据，不进入生产包。早期独立版本的业务与 2.0.0 集成所用源码见下文来源说明。
 
 `icons.ts` 中的内联 SVG 控件是本项目编写的几何界面图形，随软件代码使用 GPL-3.0-or-later；没有引入第三方图标库或字体，也不将这些 SVG 控件声称为官方角色资产。正式产品 PNG 由维护者提供，其单独素材记录见 ASSETS-LICENSE.md。品牌身份与指定素材的边界仍见 [BRAND.md](BRAND.md) 和 [ASSETS-LICENSE.md](ASSETS-LICENSE.md)。对宿主或其他项目的提及不表示获得其官方背书。
 
@@ -54,6 +54,12 @@ SillyTavern 和 [Tavern Helper / JS-Slash-Runner](https://github.com/N0VI028/JS-
 `official-presentation.ts` 的悬浮入口避让思路参考 [MieMie Story Director](https://github.com/SheepSheepLab/MieMie-Story-Director/tree/90e23f85803b6b07d91bcda2a08ed94c6474ec9b)，commit `90e23f85803b6b07d91bcda2a08ed94c6474ec9b`，GPL-3.0-or-later。该项目的 Native Presentation 同样据实注明 Adapted from Polisher；本次只沿用展示分层与官方应用结构，不复制其业务 Core 或品牌资产。许可文本见本项目 [LICENSE](LICENSE)；固定源文件哈希见 [source-provenance.json](docs/source-provenance.json)。
 
 `tests/fixtures/hub-v1-shortcut-launchers.js` 为上述固定 Hub commit 的原始 `src/shortcut-launchers.js`，Git blob `93436eefe54d4d89be94f40109f3f9dba072d43e`，相应作者与贡献者及 GNU GPL v3 许可保持上游归属。此夹具仅用于离线浏览器测试，未进入生产 bundle。
+
+## 2.0.0 集成故事导演与润色工具
+
+生产源码的 `workflow-legacy/director.cjs` 和 `workflow-legacy/director-defaults.cjs` 基于 [MieMie Story Director 1.1.0](https://github.com/SheepSheepLab/MieMie-Story-Director/tree/5245b7823315fab88847a683fd792ae5a94359d9) 的 `src/core.js` 与 `src/default-prompts.js`，分别用于预设规划、报告校验、主请求交接和默认库迁移。`workflow-legacy/polisher.cjs` 取自 [MieMie Polisher 1.6.0](https://github.com/SheepSheepLab/MieMie-Polisher/tree/ed71c46952821b52dae68a5bac830d6f75aa009a) 的 `legacy-tool.js` 纯业务函数，用于正文区段、术语、接口兼容、保护标签、原文发送与润色／翻译默认条目。集成后的代码保留原项目和相应贡献者的版权归属，并依照 GPL-3.0-or-later 分发。
+
+`workflow-legacy/panels/` 的界面来自上述两个固定版本。故事导演沿用 `src/host/business-runtime.generated.js` 的面板及交互、`src/ui/official-presentation.js`、`src/ui/default-prompt-protection.js` 和 `assets/official-ui.css`。润色工具沿用 `legacy-tool.js` 的面板及交互、`prompt-library.js` 和 `assets/theme.css`。两者还沿用各自的生命周期辅助代码，并共用预设管理的标题栏与返回栏。移植的界面通过预设管理读取设置与请求状态，保留原有代码与贡献归属，以 GPL-3.0-or-later 分发。
 
 
 ## Hub Package v1 test fixture

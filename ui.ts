@@ -2,26 +2,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // See LICENSE for terms; distributed without warranty.
 
+import { definitions } from './model';
 import type { ManagerController, ManagerView, Row } from './contracts';
 import { createIcon, type IconName } from './icons';
 import { NUMERIC_PARAMETERS, REASONING_EFFORTS, missingParameterDefaults } from './preset-parameters';
-import { createFloatingPicker, createPickerEscapeGuard, floatingPickerStyles } from './floating-picker';
+import { createFloatingPicker, createPickerEscapeGuard, dismissPickerIn, floatingPickerStyles } from './floating-picker';
 import { managerStyles } from './styles';
+import {mountMieMieAbout} from './about/page.js';
 import { ICON } from './product-icon';
 import { PRESET_MANAGER_PRODUCT } from './product-identity';
-import { mountCharacterHeader, protectNativeControls } from './official-presentation';
+import { mountCharacterHeader } from './official-presentation';
 import { observeWindowLayer } from './window-layer';
 import { createParameterPresentation } from './parameter-presentation';
 import { createMigrationView } from './migration-ui';
 import { createLauncherAppearance, LAUNCHER_HOLD_MS, LAUNCHER_MAX_SIZE, LAUNCHER_MIN_SIZE } from './launcher-appearance';
 
-import { EDITOR_ROLES, EDITOR_TRIGGERS as TRIGGERS } from './prompt-editor-fields';
+import { promptEditorViewport } from './prompt-editor-viewport';
+import { readInjectionNumber, EDITOR_ROLES, EDITOR_TRIGGERS as TRIGGERS } from './prompt-editor-fields';
 import type { PresetTools } from './preset-tools';
 import { DEFAULT_ISOLATION_TAGS, parseCustomTags } from './tag-isolation';
 import { DEFAULT_STATUS_PROMPT } from './status';
 import { WORLD_REPORT_PROMPT } from './world-report';
 import { createPresetDownload } from './preset-download';
 import { createDialogMotion } from './dialog-motion';
+import { mountWorkflowPanels } from './workflow-view';
+import { retryScopes, scopeSettings, type RetryScope, type RetryScopeSettings } from './retry-settings';
+import { createRetryChoiceEditor } from './retry-settings-view';
+import { mountActionCapsule } from './action-capsule';
+import { capsuleStyles } from './capsule-styles';
+import { mountPromptUsage } from './prompt-usage-view';
+import { promptUsageStyles } from './prompt-usage-styles';
+import { contextLogStyles } from './context-log-styles';
+import { safetyStyles } from './safety-analysis-styles';
+import { cacheAnalysisStyles } from './cache-analysis-styles';
 const INTERACTIVE = 'button,input,select,textarea,a,summary,[role="switch"],[contenteditable="true"]';
 let pickerSequence = 0;
 
@@ -31,12 +44,18 @@ export function createManagerView(host: Window, controller: ManagerController, t
   let disposed = false;
   let localError = '';
   let fileBusy = false;
+  let importRequest = 0;
+  let reloadTask: symbol | undefined;
+  const busy = () => controller.state.busy || !!reloadTask;
   let editorKey = '';
   let editorPickers:Array<ReturnType<typeof createFloatingPicker>>=[];
-  function disposeEditorPickers(){editorPickers.forEach(p=>p.dispose());editorPickers=[];}
+  function disposeEditorPickers() {
+    editorPickers.forEach(p => p.dispose());
+    editorPickers = [];
+  }
   let parameterPicker: { position: () => void; close: () => void; dispose: () => void; contains: (node: Node | null) => boolean } | null = null;
   let cardPreset: string | undefined;
-  const cardCache = new Map<string, { key: string; node: HTMLElement }>();
+  const cardCache = new Map<string, { key: string; node: HTMLElement; usage: HTMLElement }>();
   let returnFocus: HTMLElement | null = null;
   let editorReturnFocus: HTMLElement | null = null;
   let confirmClose: (() => void) | null = null;
@@ -96,15 +115,19 @@ export function createManagerView(host: Window, controller: ManagerController, t
   ): T {
     node.dataset.write = 'true';
     node.dataset.permitted = String(permitted);
-    node.disabled = !permitted || controller.state.busy || fileBusy || !controller.state.snapshot;
+    node.disabled = !permitted || busy() || !controller.state.snapshot;
     return node;
   }
   function showLocalError(error: unknown) {
     localError = error instanceof Error ? error.message : String(error);
     renderStatus();
   }
-  async function run(action: () => Promise<unknown>) {
-    if (disposed || controller.state.busy || fileBusy) return;
+  function canSwitchWhileSaving() {
+    const { busy, dirty, conflict } = controller.state;
+    return busy && !dirty && !conflict && !reloadTask && !fileBusy && !!controller.binding?.savingSelection;
+  }
+  async function run(action: () => Promise<unknown>, select = false) {
+    if (disposed || (busy() && !(select && canSwitchWhileSaving()))) return;
     localError = '';
     try {
       await action();
@@ -114,9 +137,10 @@ export function createManagerView(host: Window, controller: ManagerController, t
     if (!disposed) render();
   }
   function reorder(id: string, before: string | null, revision: string) {
-    if (disposed || fileBusy || controller.state.busy) return;
+    if (disposed || busy()) return;
     localError = '';
-    void controller.move(id, before, revision).catch(showLocalError);
+    const results = searchTerm ? new Set(visibleRows.map(row => row.prompt.identifier)) : undefined;
+    void controller.move(id, before, revision, results).catch(showLocalError);
   }
   function download(name: string, text: string) {
     if (disposed) return;
@@ -136,6 +160,8 @@ export function createManagerView(host: Window, controller: ManagerController, t
     timers.add(timer);
   }
   const panel = el('div', 'miemie-pm');
+  const editorViewport = promptEditorViewport(host, panel);
+  cleanup.push(editorViewport.dispose);
   panel.hidden = true;
   panel.inert = true;
   panel.tabIndex = -1;
@@ -144,8 +170,8 @@ export function createManagerView(host: Window, controller: ManagerController, t
   panel.dataset.presentation = 'local';
   if (controller.binding) panel.dataset.binding = 'true';
   const style = el('style');
-  style.textContent = managerStyles+floatingPickerStyles;
-  const frame = el('section', 'mm-frame');
+  style.textContent = managerStyles+floatingPickerStyles+capsuleStyles+promptUsageStyles+contextLogStyles+cacheAnalysisStyles+safetyStyles;
+  const frame = el('section', 'mm-frame mm-capsule-surface');
   frame.tabIndex = -1;
   panel.append(style, frame);
   const migrationView = createMigrationView(host, panel, controller);
@@ -158,15 +184,25 @@ export function createManagerView(host: Window, controller: ManagerController, t
   productImage.dataset.toolIcon = 'preset-manager'; logo.append(productImage);
   const brand = el('div', 'mm-brand');
   const subtitle = el('div', 'mm-subtitle');
-  brand.append(el('h2', '', `${PRESET_MANAGER_PRODUCT.name} ${PRESET_MANAGER_PRODUCT.version}`), subtitle);
+  const brandTitle = el('h2', '', PRESET_MANAGER_PRODUCT.name + ' ');
+  brandTitle.append(el('span', 'mm-brand-version', PRESET_MANAGER_PRODUCT.version));
+  const draftScope = el('div', 'mm-subtitle mm-draft-scope');
+  draftScope.hidden = true;
+  brand.append(brandTitle, subtitle, draftScope);
   const characterHeader = mountCharacterHeader(host,subtitle);
   cleanup.push(() => characterHeader.dispose());
   let closeHandler: (() => unknown) | null = null;
-  const closeButton = button('关闭预设管理', undefined, requestClose, 'mm-secondary mm-return');
-  closeButton.textContent = '返回';
+  const closeButton = button('关闭预设管理', 'back', requestClose, 'mm-return mm-dock-back');
+  closeButton.replaceChildren(createIcon(doc, 'back'), doc.createTextNode('返回'));
   const launcherSettingsButton = button('悬浮球设置', 'settings', openLauncherSettings, 'mm-icon mm-launcher-settings-button');
   launcherSettingsButton.setAttribute('aria-haspopup', 'dialog');
   brandline.append(logo, brand, launcherSettingsButton);
+  const about = mountMieMieAbout({ panel, heading: brandTitle, image: productImage, beforeOpen() {
+    closePresetChoices();
+    menu.hidden = true;
+    moreButton.setAttribute('aria-expanded', 'false');
+  }});
+  cleanup.push(about.dispose);
   const toolbar = el('div', 'mm-toolbar');
   const presetField = el('div', 'mm-preset-field');
   const presetControl = el('div', 'mm-preset-control');
@@ -180,8 +216,31 @@ export function createManagerView(host: Window, controller: ManagerController, t
   presetChoices.setAttribute('aria-label', '预设选项'); presetSelect.setAttribute('aria-controls', presetChoices.id);
   const presetShadows = pickerScrollShadows(presetChoices);
   cleanup.push(() => presetShadows.dispose());
+  // The bridge may finish while the player already has the next list open.
+  // Disabling a focused button, even briefly, causes a real focusout in Chromium.
+  type PickerReceipt = { epoch: number; operation: number; name: string };
+  let openReceipt: PickerReceipt | undefined;
+  let nextChoice: (PickerReceipt & { next: string }) | undefined;
+  function sameReceipt(scope: PickerReceipt) {
+    const { dirty, conflict, draft, parametersDraft } = controller.state;
+    const binding = controller.binding?.state;
+    return !disposed && !reloadTask && !fileBusy && !dirty && !conflict && !draft && !parametersDraft &&
+      binding?.epoch === scope.epoch && binding.operation === scope.operation && binding.status !== 'error';
+  }
+  function resumeChoice() {
+    const request = nextChoice;
+    if (!request) return;
+    if (!sameReceipt(request)) { nextChoice = undefined; return; }
+    if (busy() || controller.binding?.state.status !== 'ready') return;
+    nextChoice = undefined;
+    queueMicrotask(() => {
+      if (sameReceipt(request) && !cleanBlocked() && controller.binding?.state.appliedName === request.name &&
+          controller.state.snapshot?.names.includes(request.next)) void run(() => controller.select(request.next), true);
+    });
+  }
   function closePresetChoices(focus = false) {
     if (presetChoices.hidden && !focus) return;
+    openReceipt = undefined;
     presetEscape.deactivate();
     presetChoices.hidden = true; presetShadows.hide(); presetSelect.setAttribute('aria-expanded', 'false');
     if (focus && !presetSelect.disabled) presetSelect.focus({ preventScroll: true });
@@ -189,7 +248,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
   const presetEscape = createPickerEscapeGuard(doc, presetSelect, () => !presetChoices.hidden, () => closePresetChoices(true));
   cleanup.push(() => presetEscape.deactivate());
   function showPresetValue(name: string, fallback?: string) {
-    const label = name || fallback || (controller.state.snapshot ? '正在确认实际预设…' : '尚未读取预设');
+    const label = name || fallback || (controller.state.snapshot?.names.length===0 ? '暂无预设，可新建或导入' : controller.state.snapshot ? '正在确认实际预设…' : '尚未读取预设');
     if (presetSelect.dataset.value === name && presetValue.textContent === label) return;
     presetSelect.dataset.value = name;
     presetValue.textContent = label;
@@ -202,13 +261,21 @@ export function createManagerView(host: Window, controller: ManagerController, t
     // Keep source order; scroll only as needed to fit within the visible panel.
     const control = origin.getBoundingClientRect();
     const anchor = picker.getBoundingClientRect();
-    const topEdge = bounds.top + 8, bottomEdge = bounds.bottom - 8;
+    const bottomEdge = bounds.bottom - 8;
+    let topEdge = bounds.top + 8;
     choices.style.maxHeight = `${Math.max(44, bottomEdge - topEdge)}px`;
     const options = [...choices.querySelectorAll<HTMLButtonElement>('[role=option]')];
     const current = options.find(node => node.dataset.value === picker.dataset.value) ?? options[0];
-    const center = anchor.top + anchor.height / 2;
+    let center = anchor.top + anchor.height / 2;
     if (current) {
-      const before = current.offsetTop + current.offsetHeight / 2 + choices.clientTop;
+      const half = current.offsetHeight / 2;
+      // Let a wrapped preset name use the top inset before moving it off
+      // its anchor. Keep the start readable even if the row fills the menu.
+      if (choices === presetChoices) {
+        topEdge = Math.max(bounds.top, Math.min(topEdge, center - half - 12));
+        center = Math.max(topEdge + half + 12, center);
+      }
+      const before = current.offsetTop + half + choices.clientTop;
       const after = choices.scrollHeight + 2 * choices.clientTop - before;
       // Near either end, shorten the menu instead of forcing the selected row
       // away from the field when the scroll range runs out.
@@ -226,6 +293,9 @@ export function createManagerView(host: Window, controller: ManagerController, t
   }
   function openPresetChoices(keyboard = false) {
     if (presetSelect.disabled) return;
+    const binding = controller.binding;
+    const saving = binding?.savingSelection;
+    openReceipt = binding && saving ? { epoch: binding.state.epoch, operation: binding.state.operation, name: saving.name } : undefined;
     closePresetMenu(); presetChoices.hidden = false; presetSelect.setAttribute('aria-expanded', 'true');
     positionPresetChoices();
     presetEscape.activate();
@@ -249,6 +319,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
     options[next]?.focus(); options[next]?.scrollIntoView({ block: 'nearest' });
   });
   presetControl.addEventListener('focusout', event => {
+    if (presetEscape.keepOnComposerFocus(event)) return;
     const next = event.relatedTarget as Node | null;
     if (!presetSelect.contains(next) && !presetChoices.contains(next)) closePresetChoices();
   });
@@ -276,19 +347,13 @@ export function createManagerView(host: Window, controller: ManagerController, t
   fileInput.accept = '.json,application/json';
   fileInput.hidden = true;
   const importButton = writeControl(button('导入预设', 'import', () => fileInput.click()));
-  const exportButton = writeControl(
-    button(
-      '导出完整预设',
-      'export',
-      () =>
-        void run(async () => {
-          const result = await controller.exportText();
-          download(result.name, result.text);
-          closePresetMenu();
-        }),
-      '',
-    ),
-  );
+  const exportButton = button('导出完整预设', 'export', () => {
+    void controller.exportText().then(result => {
+      if (disposed) return;
+      download(result.name, result.text);
+      closePresetMenu();
+    }).catch(showLocalError);
+  }, '');
   const copyButton = writeControl(button('复制当前预设', 'copy', () => void run(async () => {
     await controller.copyPreset();
     closePresetMenu();
@@ -316,12 +381,11 @@ export function createManagerView(host: Window, controller: ManagerController, t
     menu.hidden = true;
     moreButton.setAttribute('aria-expanded', 'false');
   }
+  const newPresetButton=writeControl(button('新建预设', 'plus', () => nameDialog('新建预设', '', value => controller.newPreset(value)), ''));
   menu.append(
     exportButton,
     copyButton,
-    writeControl(
-      button('新建预设', 'plus', () => nameDialog('新建预设', '', value => controller.newPreset(value)), ''),
-    ),
+    newPresetButton,
     writeControl(
       button(
         '重命名预设',
@@ -345,7 +409,8 @@ export function createManagerView(host: Window, controller: ManagerController, t
     ),
   );
   moreWrap.append(moreButton, menu);
-  const cleanControls = [presetSelect, importButton, exportButton, copyButton, ...menu.querySelectorAll<HTMLButtonElement>('[data-write]')];
+  presetSelect.dataset.clean = 'true'; // The picker has its own availability below.
+  const cleanControls = [importButton, copyButton, ...menu.querySelectorAll<HTMLButtonElement>('[data-write]')];
   for (const node of cleanControls) node.dataset.clean = 'true';
   if (controller.binding) presetControl.append(defaultButton);
   actions.append(importButton, moreWrap, fileInput);
@@ -357,21 +422,69 @@ export function createManagerView(host: Window, controller: ManagerController, t
   const tabs = el('nav', 'mm-categorybar');
   tabs.setAttribute('aria-label', '按条目名称分类');
   const categoryRow = el('div', 'mm-category-row');
+  const search = el('div', 'mm-entry-search');
+  search.setAttribute('role', 'search');
+  search.setAttribute('aria-label', '当前预设条目');
+  const searchInput = el('input', 'mm-entry-query');
+  searchInput.type = 'search';
+  searchInput.id = pickerId('entry-query');
+  searchInput.placeholder = '标题或正文';
+  searchInput.setAttribute('aria-label', '搜索条目标题或正文');
+  searchInput.autocomplete = 'off';
+  searchInput.autocapitalize = 'off';
+  searchInput.setAttribute('autocorrect', 'off');
+  searchInput.spellcheck = false;
+  searchInput.enterKeyHint = 'search';
+  const searchButton = button('搜索条目', 'search', () => {
+    setSearchOpen(true);
+    searchInput.focus({ preventScroll: true });
+  });
+  searchButton.setAttribute('aria-controls', searchInput.id);
+  const searchClose = button('关闭搜索', 'close', closeSearch, 'mm-icon mm-entry-clear');
+  search.append(searchButton, searchInput, searchClose);
+  setSearchOpen(false);
+  let composing = false;
+  let searchTerm = '';
+  let returnScroll = 0;
+  let categoryRows: Row[] = [];
+  let visibleRows: Row[] = [];
+  let foldedContent = new WeakMap<Row, string>();
+  // Preserve the field's focus until the icon click, including in Safari.
+  searchButton.addEventListener('mousedown', event => event.preventDefault());
+  searchInput.addEventListener('compositionstart', () => { composing = true; });
+  searchInput.addEventListener('compositionend', () => {
+    composing = false;
+    updateSearch();
+  });
+  searchInput.addEventListener('input', event => {
+    if (!composing && !(event as InputEvent).isComposing) updateSearch();
+  });
+  searchInput.addEventListener('keydown', event => {
+    if (composing || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== 'Escape' && event.key !== 'Enter') return;
+    event.preventDefault();
+    event.stopPropagation();
+    searchInput.blur();
+  });
   const sessionActions = el('div', 'mm-session-actions');
   sessionActions.setAttribute('aria-label', '未保存修改操作');
   const saveChangesButton = button('保存修改', 'save', () => {
     cancelDrag(); void run(() => controller.saveChanges());
   }, 'mm-icon mm-save');
   const refreshButton = button('重新读取实际状态', 'refresh', requestReload);
-  sessionActions.append(saveChangesButton, refreshButton);
-  const addButton = writeControl(button('新增条目', 'plus', () => void run(() => controller.addPrompt()), 'mm-secondary'));
-  const separator = () => {
-    const line = el('span', 'mm-separator');
-    line.setAttribute('aria-hidden', 'true');
-    return line;
-  };
-  categoryRow.append(addButton, separator(), tabs, separator(), sessionActions);
-  const scroll = el('div', 'mm-scroll');
+  const addButton = writeControl(button('新增条目', 'plus', () => void run(() => controller.addPrompt()), 'mm-primary mm-dock-primary'));
+  addButton.replaceChildren(createIcon(doc, 'plus'), doc.createTextNode('新增'));
+  const separator = el('span', 'mm-dock-divider');
+  separator.setAttribute('aria-hidden', 'true');
+  sessionActions.append(closeButton, addButton, separator, saveChangesButton, refreshButton);
+  categoryRow.append(search, tabs);
+  const scroll = el('div', 'mm-scroll mm-capsule-scroll');
+  const entries = el('div', 'mm-entry-results');
+  entries.id = pickerId('entry-results');
+  searchInput.setAttribute('aria-controls', entries.id);
+  const matches = el('div', 'mm-entry-matches');
+  matches.setAttribute('role', 'status');
+  matches.hidden = true;
   const attachedList = el('div', 'mm-list');
   attachedList.setAttribute('aria-label', '发送顺序');
   const unlockedHead = el('div', 'mm-unlocked-head');
@@ -397,13 +510,23 @@ export function createManagerView(host: Window, controller: ManagerController, t
   const toolsButton = settingsEntry('预设工具', 'tools', openPresetTools);
   const presetSettingsEntries = el('div', 'mm-preset-settings-entries');
   presetSettingsEntries.append(parametersButton, toolsButton);
-  scroll.append(presetSettingsEntries, attachedList, unlockedHead, detachedList);
-  const footer = el('footer', 'mm-footer');
-  const footerHint = el('span', 'mm-hint', '本地管理 · 内容不会上传');
+  const workflowView = tools?.workflows ? mountWorkflowPanels(panel, frame, tools, () => controller.state.snapshot?.name, () => {
+    cancelDrag();
+    closePresetChoices();
+    closePresetMenu();
+  }, (label, icon, subtitle, back) => {
+    const { head, title } = presetDialogHeading(label, icon, subtitle);
+    return { head, title, actions: presetToolActions(back) };
+  }, showLocalError) : undefined;
+  if (workflowView) cleanup.push(() => workflowView.dispose());
+  const footerHint = el('p', 'mm-hint mm-scroll-footnote', '本地管理 · 内容不会上传');
   footerHint.setAttribute('role', 'status');
-  footerHint.setAttribute('aria-live', 'polite');
-  footerHint.setAttribute('aria-atomic', 'true');
-  footer.append(footerHint, closeButton);
+  const usage = mountPromptUsage(host, panel, frame, presetDialogHeading('提示词用量', 'usage'), presetToolActions,
+    () => { cancelDrag(); closePresetChoices(); closePresetMenu(); }, () => presetDialogHeading('上下文日志','journal'), tools);
+  cleanup.push(() => usage.dispose());
+  entries.append(matches, attachedList, unlockedHead, detachedList, footerHint);
+  scroll.append(presetSettingsEntries, ...(workflowView ? [workflowView.entries] : []), usage.entry, entries);
+  const homeDock = mountActionCapsule(sessionActions);
   const editorLayer = el('div', 'mm-modal-layer');
   editorLayer.tabIndex = -1;
   editorLayer.hidden = true;
@@ -411,7 +534,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
   confirmLayer.hidden = true;
   const launcherLayer = el('div', 'mm-modal-layer mm-launcher-settings-layer');
   launcherLayer.hidden = true;
-  const launcherDialog = el('section', 'mm-dialog mm-launcher-settings');
+  const launcherDialog = el('section', 'mm-dialog mm-launcher-settings mm-capsule-surface');
   launcherDialog.id = pickerId('launcher-settings');
   launcherDialog.setAttribute('role', 'dialog');
   launcherDialog.setAttribute('aria-modal', 'true');
@@ -420,7 +543,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
   const launcherHeading = el('div', 'mm-dialog-head');
   const launcherTitle = el('h3', '', '悬浮球设置'); launcherTitle.tabIndex = -1;
   launcherHeading.append(launcherTitle);
-  const launcherBody = el('div', 'mm-dialog-body');
+  const launcherBody = el('div', 'mm-dialog-body mm-capsule-scroll');
   const launcherCard = el('section', 'mm-launcher-card');
   const launcherCardHeading = el('div', 'mm-launcher-card-heading');
   launcherCardHeading.append(el('h4', '', '悬浮球'), el('small', '', '外观与手势'));
@@ -432,7 +555,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
   const sizeValue = el('span', 'mm-launcher-size-value'); sizeValue.setAttribute('aria-hidden', 'true');
   const sizeHeading = el('div', 'mm-launcher-size-heading'); sizeHeading.append(sizeLabel, sizeValue);
   const sizeStops = el('div', 'mm-launcher-size-stops'); sizeStops.setAttribute('aria-hidden', 'true');
-  sizeStops.append(...['50%', '100%', '150%'].map(stop => el('span', '', stop)));
+  sizeStops.append(...[LAUNCHER_MIN_SIZE, 100, LAUNCHER_MAX_SIZE].map(stop => el('span', '', stop + '%')));
   const sizeFields = el('div', 'mm-launcher-size-fields'); sizeFields.append(sizeHeading, sizeInput, sizeStops);
   const sizePreview = el('div', 'mm-launcher-size-preview'); sizePreview.setAttribute('aria-hidden', 'true');
   const previewImage = el('img'); previewImage.alt = ''; previewImage.src = ICON; previewImage.draggable = false;
@@ -449,10 +572,10 @@ export function createManagerView(host: Window, controller: ManagerController, t
   launcherCard.append(launcherCardHeading, sizeRow, modeRow, launcherNotice);
   launcherBody.append(launcherCard);
   const launcherActions = el('div', 'mm-dialog-actions');
-  const launcherBack = button('返回', undefined, () => dismissLauncherSettings(), 'mm-secondary');
+  const launcherBack = button('返回', 'back', () => dismissLauncherSettings(), 'mm-dock-back');
   launcherBack.removeAttribute('title');
   launcherActions.append(launcherBack);
-  launcherDialog.append(launcherHeading, launcherBody, launcherActions);
+  launcherDialog.append(launcherHeading, launcherBody, mountActionCapsule(launcherActions));
   launcherLayer.append(launcherDialog);
   sizeInput.addEventListener('input', () => applyLauncherAppearance({size: sizeInput.valueAsNumber}));
   function paintLauncherAppearance() {
@@ -460,7 +583,8 @@ export function createManagerView(host: Window, controller: ManagerController, t
     sizeInput.value = String(size);
     sizeInput.setAttribute('aria-valuetext', `${size}%`);
     sizeValue.textContent = `${size}%`;
-    sizeInput.style.setProperty('--mm-size-fill', `${size - LAUNCHER_MIN_SIZE}%`);
+    const fill = (size - LAUNCHER_MIN_SIZE) * 100 / (LAUNCHER_MAX_SIZE - LAUNCHER_MIN_SIZE);
+    sizeInput.style.setProperty('--mm-size-fill', `${fill}%`);
     sizePreview.style.setProperty('--mm-preview-diameter', `${size * .34}px`);
     sizePreview.toggleAttribute('data-tucked', tucked);
     modeSwitch.setAttribute('aria-checked', String(tucked));
@@ -503,7 +627,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
   }
   const toolsLayer = el('div', 'mm-modal-layer mm-preset-tools-layer');
   toolsLayer.hidden = true;
-  const toolsDialog = el('section', 'mm-dialog mm-launcher-settings mm-tools-dialog');
+  const toolsDialog = el('section', 'mm-dialog mm-launcher-settings mm-tools-dialog mm-capsule-surface');
   toolsDialog.id = pickerId('preset-tools');
   toolsDialog.setAttribute('role', 'dialog');
   toolsDialog.setAttribute('aria-modal', 'true');
@@ -519,22 +643,28 @@ export function createManagerView(host: Window, controller: ManagerController, t
     }
     updateMessageTools(tools.setSettings(changes, toolsPreset));
   }
-  const toolsBody = el('div', 'mm-dialog-body');
+  const toolsBody = el('div', 'mm-dialog-body mm-capsule-scroll');
 
-  function toolFeature(name: string, description: string, available: boolean, toggle: () => void) {
+  function toolSwitch(name: string, hintId: string, available: boolean, toggle: () => void) {
+    const control = button(name, undefined, toggle, 'mm-icon mm-launcher-mode-switch');
+    control.removeAttribute('title');
+    control.setAttribute('role', 'switch');
+    control.setAttribute('aria-describedby', hintId);
+    control.disabled = !available;
+    control.append(el('span', 'mm-launcher-mode-track'));
+    return control;
+  }
+  function toolFeature(name: string, description: string, available: boolean, toggle: () => void, edit?: HTMLButtonElement) {
     const feature = el('div', 'mm-tool-feature');
-    const row = el('div', 'mm-launcher-mode-row');
+    const row = el('div', edit ? 'mm-engine-row' : 'mm-launcher-mode-row');
     const copy = el('div', 'mm-launcher-mode-copy');
     const hint = el('p', 'mm-hint', description);
     hint.id = pickerId('tool-hint');
     copy.append(el('h5', '', name), hint);
-    const control = button(name, undefined, toggle, 'mm-icon mm-launcher-mode-switch');
-    control.removeAttribute('title');
-    control.setAttribute('role', 'switch');
-    control.setAttribute('aria-describedby', hint.id);
-    control.disabled = !available;
-    control.append(el('span', 'mm-launcher-mode-track'));
-    row.append(copy, control);
+    const control = toolSwitch(name, hint.id, available, toggle);
+    row.append(copy);
+    if (edit) row.append(edit);
+    row.append(control);
     feature.append(row);
     return { feature, control };
   }
@@ -552,94 +682,125 @@ export function createManagerView(host: Window, controller: ManagerController, t
       el('span', 'mm-tool-example-label', resultLabel), el('code', 'mm-tool-example-result', result));
     return example;
   }
+  function toolChoices<T extends string>(name: string, options: ReadonlyArray<readonly [T, string]>, select: (value: T) => void) {
+    const field = el('fieldset', 'mm-tool-choices');
+    field.setAttribute('aria-label', name);
+    const row = el('div', 'mm-tool-choice-row');
+    const radioName = pickerId('tool-choice');
+    const inputs = options.map(([value, title]) => {
+      const label = el('label', 'mm-tool-choice-option');
+      const input = el('input');
+      input.type = 'radio';
+      input.name = radioName;
+      input.value = value;
+      input.addEventListener('change', () => {
+        if (input.checked) select(value);
+      });
+      label.append(input, el('span', '', title));
+      row.append(label);
+      return input;
+    });
+    field.append(row);
+    return { field, inputs };
+  }
 
-  const pinyin = toolFeature('发送消息转拼音', '聊天保留原文，AI 收到无声调拼音。',
-    Boolean(tools?.available), () => {
-      if (tools?.available) saveToolSettings({ input: readToolSettings()?.input === 'pinyin' ? 'off' : 'pinyin' });
-    });
-  pinyin.feature.append(toolExample('聊天显示', '你好，今天见。', 'AI 收到', 'ni hao，jin tian jian。'));
-
-  const unicode = toolFeature('上下文 Unicode 转义', '将请求正文转义，可与拼音二选一。',
-    Boolean(tools?.unicodeAvailable), () => {
-      if (!tools?.unicodeAvailable) return;
-      saveToolSettings({ input: readToolSettings()?.input === 'unicode' ? 'off' : 'unicode' });
-    });
-  unicode.feature.append(toolExample('原文片段', '你好', 'AI 收到', '\\u4f60\\u597d'));
-  const replyOptions = el('fieldset', 'mm-unicode-reply');
-  replyOptions.append(el('legend', '', 'AI 回复格式'));
-  const replyChoices = el('div', 'mm-unicode-reply-choices');
-  const radioName = pickerId('unicode-reply');
-  const replyButtons = (['plain', 'encoded'] as const).map(reply => {
-    const label = el('label', 'mm-unicode-reply-option');
-    const input = el('input');
-    input.type = 'radio';
-    input.name = radioName;
-    input.value = reply;
-    input.addEventListener('change', () => {
-      if (input.checked && tools?.unicodeAvailable) saveToolSettings({ reply });
-    });
-    label.append(input, el('span', '', reply === 'plain' ? '原文回复' : '编码回复'));
-    replyChoices.append(label);
-    return input;
+  const inputFormat = el('div', 'mm-tool-feature');
+  const { field: inputOptions, inputs: inputButtons } = toolChoices('发送格式', [
+    ['off', '原文'], ['pinyin', '拼音'], ['unicode', 'Unicode 转义'],
+  ] as const, input => saveToolSettings({ input }));
+  inputOptions.classList.add('mm-tool-input-modes');
+  const inputHint = el('p', 'mm-hint mm-tool-input-hint');
+  inputHint.id = pickerId('tool-input-hint');
+  inputOptions.setAttribute('aria-describedby', inputHint.id);
+  const pinyinExample = toolExample('聊天显示', '你好，今天见。', 'AI 收到', 'ni hao，jin tian jian。');
+  const unicodeExample = toolExample('原文片段', '你好', 'AI 收到', '\\u4f60\\u597d');
+  const { field: replyOptions, inputs: replyButtons } = toolChoices('AI 回复格式', [
+    ['plain', '原文回复'], ['encoded', '编码回复'],
+  ] as const, reply => {
+    if (tools?.unicodeAvailable) saveToolSettings({ reply });
   });
+  replyOptions.prepend(el('legend', '', 'AI 回复格式'));
   const replyHint = el('p', 'mm-hint', '编码可能占用更多上下文。选择编码回复后，脚本会收完并解码，再显示正文。');
-  replyOptions.append(replyChoices, replyHint);
-  unicode.feature.append(replyOptions);
+  replyOptions.append(replyHint);
+  inputFormat.append(el('h5', '', '发送格式'), inputOptions, inputHint, pinyinExample, unicodeExample, replyOptions);
 
-  const toolReply = toolFeature('工具调用回复', '用一个工具接收完整回复，收齐后显示原文。适用于支持工具调用的 OpenAI、OpenRouter、Custom 和 Gemini 连接。',
-    Boolean(tools?.unicodeAvailable), () => {
-      if (tools?.unicodeAvailable) saveToolSettings({ toolReply: !readToolSettings()?.toolReply });
+  const toolReply = toolFeature('工具调用回复', '通过工具传递聊天内容并接收回复，收齐后显示原文。',
+    Boolean(tools), () => {
+      saveToolSettings({ toolReply: !readToolSettings()?.toolReply });
     });
+  const { field: toolReplyModes, inputs: toolReplyButtons } = toolChoices('回复工具模式', [
+    ['single', '单工具'], ['multiple', '多工具'],
+  ] as const, mode => {
+    if (readToolSettings()?.toolReply) saveToolSettings({ splitToolReply: mode === 'multiple' });
+  });
+  toolReplyModes.classList.add('mm-tool-reply-mode');
+  toolReply.feature.append(toolReplyModes);
 
-  const lowThinking = toolFeature('低思考模式', '使用当前连接和模型已确认的最低推理档位，关闭原生思维链回传。',
-    Boolean(tools?.unicodeAvailable), () => {
-      if (tools?.unicodeAvailable) saveToolSettings({ lowThinking: !readToolSettings()?.lowThinking });
-    });
+  const autoRetry = toolFeature('自动重试与防截断',
+    '空回、短道歉或临时故障时自动重试；回复被截断时接着写，补全后再显示。可在通知中心取消。',
+    Boolean(tools), () => saveToolSettings({ autoRetry: !readToolSettings()?.autoRetry }));
+  const lowThinking = toolFeature('低思考模式',
+    '使用当前连接的最低已知思考档位，同时关闭思考内容回传。',
+    Boolean(tools), () => saveToolSettings({ lowThinking: !readToolSettings()?.lowThinking }));
+  const pinProvider = toolFeature('防路由',
+    '限制 OpenRouter 向名单外的公共供应商回退，并核对上游回报的模型与供应商。异常会在通知中心提示。',
+    Boolean(tools), () => saveToolSettings({ pinProvider: !readToolSettings()?.pinProvider }));
 
-  const affinity = toolFeature('好感度引擎', '沿用预设规则结算，保留通用、EVA 和 NPC 好感度名单。',
-    Boolean(tools?.unicodeAvailable), () => {
-      if (tools?.unicodeAvailable) saveToolSettings({ affinity: !readToolSettings()?.affinity });
+  const engineGrid = el('div', 'mm-engine-list');
+  const engines = ([
+    ['affinity', '好感度引擎', '按本轮变动更新完整的角色好感度名单。', 'heart'],
+    ['status', '状态栏引擎', '首次生成全表，后续按标题更新。', 'status-card'],
+    ['worldReport', '世界运行报告引擎', '首次生成完整报告，后续按模块更新。', 'globe'],
+  ] as const).map(([key, title, description, icon]) => {
+    const tile = el('div', 'mm-engine-row');
+    const badge = el('span', 'mm-engine-icon');
+    badge.append(createIcon(doc, icon));
+    const copy = el('div', 'mm-engine-copy');
+    const hint = el('p', 'mm-hint', description);
+    hint.id = pickerId('engine-hint');
+    copy.append(el('h5', '', title), hint);
+    const control = toolSwitch(title, hint.id, Boolean(tools), () => {
+      saveToolSettings({ [key]: !readToolSettings()?.[key] });
     });
-  const status = toolFeature('状态栏引擎', '首次生成全表，后续按标题更新。',
-    Boolean(tools?.unicodeAvailable), () => {
-      if (tools?.unicodeAvailable) saveToolSettings({ status: !readToolSettings()?.status });
-    });
-  const worldReport = toolFeature('世界运行报告引擎', '首次生成完整报告，后续按模块更新。',
-    Boolean(tools?.unicodeAvailable), () => {
-      if (tools?.unicodeAvailable) saveToolSettings({ worldReport: !readToolSettings()?.worldReport });
-    });
+    tile.append(badge, copy, control);
+    engineGrid.append(tile);
+    return { key, tile, control };
+  });
 
   const toolEditorLayer = el('div', 'mm-modal-layer mm-tool-editor-layer');
   toolEditorLayer.hidden = true;
-  const toolEditorDialog = el('section', 'mm-dialog mm-tool-editor-dialog');
+  const toolEditorDialog = el('section', 'mm-dialog mm-tool-editor-dialog mm-capsule-surface');
   toolEditorDialog.id = pickerId('preset-tool-editor');
   toolEditorDialog.setAttribute('role', 'dialog');
   toolEditorDialog.setAttribute('aria-modal', 'true');
   const toolEditorHeading = el('div', 'mm-dialog-head');
   const toolEditorIcon = el('span', 'mm-tools-icon');
-  toolEditorIcon.append(createIcon(doc, 'edit'));
   const toolEditorTitle = el('h3');
   toolEditorTitle.id = pickerId('tool-editor-title');
   toolEditorTitle.tabIndex = -1;
   toolEditorDialog.setAttribute('aria-labelledby', toolEditorTitle.id);
   toolEditorHeading.append(toolEditorIcon, toolEditorTitle);
-  const toolEditorBody = el('div', 'mm-dialog-body');
+  const toolEditorBody = el('div', 'mm-dialog-body mm-capsule-scroll');
   const toolEditorActions = el('div', 'mm-dialog-actions');
-  const toolEditorBack = button('返回', 'back', () => dismissToolEditor(), 'mm-secondary');
+  const toolEditorBack = button('返回', 'back', () => dismissToolEditor(), 'mm-dock-back');
   toolEditorBack.removeAttribute('title');
-  toolEditorDialog.append(toolEditorHeading, toolEditorBody, toolEditorActions);
+  const toolEditorDock = mountActionCapsule(toolEditorActions);
+  toolEditorDialog.append(toolEditorHeading, toolEditorBody, toolEditorDock);
   toolEditorLayer.append(toolEditorDialog);
   const toolEditorMotion = createDialogMotion(host, toolEditorLayer, toolEditorDialog,
-    [toolEditorHeading, toolEditorBody, toolEditorActions]);
+    [toolEditorHeading, toolEditorBody, toolEditorDock]);
   let toolEditorTrigger: HTMLButtonElement | undefined;
+  let closeToolEditorContent: (() => void) | undefined;
 
-  function openToolEditor(trigger: HTMLButtonElement, title: string, content: HTMLElement, save: HTMLButtonElement) {
+  function openToolEditor(trigger: HTMLButtonElement, title: string, content: HTMLElement, action?: HTMLButtonElement, onClose?: () => void, icon: IconName = 'edit') {
     if (!toolEditorLayer.hidden || toolsClosing) return;
     toolsPresentation.cancel();
     toolEditorTrigger = trigger;
+    closeToolEditorContent = onClose;
+    toolEditorIcon.replaceChildren(createIcon(doc, icon));
     toolEditorTitle.textContent = title;
     toolEditorBody.replaceChildren(content);
-    toolEditorActions.replaceChildren(toolEditorBack, save);
+    toolEditorActions.replaceChildren(toolEditorBack, ...(action ? [action] : []));
     toolEditorLayer.hidden = false;
     toolEditorBody.scrollTop = 0;
     toolEditorTitle.focus({ preventScroll: true });
@@ -649,9 +810,12 @@ export function createManagerView(host: Window, controller: ManagerController, t
   function dismissToolEditor(restoreFocus = true) {
     const trigger = toolEditorTrigger;
     if (!trigger) return;
+    closeToolEditorContent?.();
+    closeToolEditorContent = undefined;
     if (toolEditorMotion.closing) { if (!restoreFocus) toolEditorMotion.finish(false); return; }
     const finish = (focus = restoreFocus) => {
       toolEditorLayer.hidden = true;
+      delete toolEditorDialog.dataset.retryScope;
       toolEditorDialog.inert = false;
       toolsDialog.inert = false;
       toolEditorTrigger = undefined;
@@ -661,35 +825,145 @@ export function createManagerView(host: Window, controller: ManagerController, t
     toolEditorMotion.play(false, trigger, finish);
   }
 
-  function createToolEditRow(title: string, accessibleName: string, action: () => void) {
-    const row = el('div', 'mm-tool-edit-row');
-    const copy = el('div', 'mm-tool-edit-copy');
-    copy.append(el('strong', 'mm-tool-edit-title', title));
-    const edit = button('编辑', 'edit', action, 'mm-tool-edit-button');
-    edit.removeAttribute('title');
+  function toolEditorButton(accessibleName: string, action: () => void) {
+    const edit = button(accessibleName, 'edit', action, 'mm-icon mm-engine-edit');
     edit.setAttribute('aria-label', accessibleName);
     edit.setAttribute('aria-haspopup', 'dialog');
     edit.setAttribute('aria-controls', toolEditorDialog.id);
-    row.append(copy, edit);
-    return { row, copy, edit };
+    return edit;
   }
 
-  const updateToolPreview = (line: HTMLElement) => {
-    line.parentElement?.toggleAttribute('data-clipped', line.scrollWidth > line.clientWidth);
-  };
-  const ToolResizeObserver = (host as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
-  const toolPreviewObserver = ToolResizeObserver
-    ? new ToolResizeObserver(entries => entries.forEach(entry => updateToolPreview(entry.target as HTMLElement)))
-    : null;
-  cleanup.push(() => toolPreviewObserver?.disconnect());
+  const retryOptions = el('div', 'mm-retry-options');
+  function saveRetryScope(scope: RetryScope, change: Partial<RetryScopeSettings>) {
+    const routing = readToolSettings()?.retryRouting;
+    saveToolSettings({ retryRouting: { ...routing, [scope]: { ...scopeSettings(routing, scope), ...change } } });
+  }
 
-  function createToolPrompt(feature: HTMLElement, key: 'statusPrompt' | 'worldReportPrompt', label: string,
+  function openBackupEditor(trigger: HTMLButtonElement, scope: RetryScope, scopeName: string) {
+    if (!tools || !toolsPreset || !toolEditorLayer.hidden || toolsClosing) return;
+    const preset = toolsPreset;
+    const page = createRetryChoiceEditor({
+      doc,
+      settings: () => scopeSettings(readToolSettings()?.retryRouting, scope),
+      save: profileIds => saveRetryScope(scope, { profileIds }),
+      catalog: () => tools.retryCatalog(scope),
+      isCurrent: () => !disposed && !toolEditorLayer.hidden && tools.presetName() === preset && toolsPreset === preset,
+    });
+    // The tools dialog and its child share a centered backdrop but have different sizes.
+    const sizeToParent = () => {
+      toolEditorDialog.style.setProperty('--mm-retry-child-width', toolsDialog.offsetWidth * 0.95 + 'px');
+      toolEditorDialog.style.setProperty('--mm-retry-child-height', toolsDialog.offsetHeight * 0.95 + 'px');
+    };
+    sizeToParent();
+    const observer = new ResizeObserver(sizeToParent);
+    observer.observe(toolsDialog);
+    toolEditorDialog.dataset.retryScope = scope;
+    openToolEditor(trigger, scopeName + ' · 备用连接', page.content, page.button, () => {
+      observer.disconnect();
+      page.dispose();
+    }, 'link');
+    void page.load();
+  }
+
+  const routeCards = retryScopes.map(([scope, name]) => {
+    const card = el('section', 'mm-retry-card');
+    card.dataset.retryScope = scope;
+    card.setAttribute('aria-label', name);
+    const header = el('div', 'mm-retry-head');
+    const badge = el('span', 'mm-retry-badge');
+    badge.append(createIcon(doc, { main: 'api', director: 'clapperboard', polisher: 'polish' }[scope] as IconName));
+    const summary = el('span', 'mm-retry-summary');
+    header.append(badge, el('strong', '', name), summary);
+    card.append(header);
+
+    function option(flag: 'keyRotation' | 'backupEnabled', label: string, icon: IconName) {
+      const row = el('div', 'mm-retry-row');
+      const caption = el('span', 'mm-retry-label', label);
+      caption.prepend(createIcon(doc, icon));
+      const toggle = button(name + ' ' + label, undefined, () => {
+        const route = scopeSettings(readToolSettings()?.retryRouting, scope);
+        saveRetryScope(scope, { [flag]: !route[flag] });
+      }, 'mm-icon mm-retry-switch');
+      toggle.removeAttribute('title');
+      toggle.setAttribute('role', 'switch');
+      toggle.append(el('span', 'mm-engine-track'));
+      row.append(caption, toggle);
+      card.append(row);
+      return { row, toggle };
+    }
+    const key = option('keyRotation', 'Key 轮换', 'key');
+    const nativeNote = el('p', 'mm-retry-note');
+    key.row.append(nativeNote);
+    const regionRow = el('label', 'mm-retry-row mm-retry-region');
+    const caption = el('span', 'mm-retry-label', 'Vertex 区域');
+    caption.prepend(createIcon(doc,'globe'));
+    const region = el('select');
+    region.setAttribute('aria-label', name + ' · Vertex 区域');
+    for (const [id,text] of [['native','跟随酒馆'],['global','优先全球'],['smart','智能换区']]) {
+      const option = el('option','',text);
+      option.value = id;
+      region.append(option);
+    }
+    region.addEventListener('change', () => {
+      const vertexPolicy = region.value;
+      if (vertexPolicy === 'native' || vertexPolicy === 'global' || vertexPolicy === 'smart')
+        saveRetryScope(scope, { vertexPolicy });
+    });
+    const regionHelp = el('span', 'mm-retry-note');
+    const regionField = el('span','mm-retry-region-field');
+    regionField.append(region,createIcon(doc,'chevron'));
+    regionRow.append(caption,regionField,regionHelp);
+    card.append(regionRow);
+    const backup = option('backupEnabled', '备用连接', 'link');
+    const edit = button('选择连接', undefined, () => openBackupEditor(edit, scope, name), 'mm-retry-edit');
+    edit.removeAttribute('title');
+    edit.setAttribute('aria-haspopup', 'dialog');
+    edit.setAttribute('aria-controls', toolEditorDialog.id);
+    const editLabel = el('span');
+    edit.replaceChildren(editLabel, createIcon(doc, 'chevron'));
+    backup.row.insertBefore(edit, backup.toggle);
+    retryOptions.append(card);
+    return { scope, name, card, summary, nativeNote, key: key.toggle, keyRow: key.row, regionRow, region, regionHelp,
+      backup: backup.toggle, edit, editLabel };
+  });
+  autoRetry.feature.append(retryOptions);
+  function updateRetryOptions(settings = readToolSettings()) {
+    retryOptions.hidden = !settings?.autoRetry;
+    if (retryOptions.hidden) return;
+    for (const { scope, name, card, summary, nativeNote, key, keyRow, regionRow, region, regionHelp, backup, edit, editLabel } of routeCards) {
+      const route = scopeSettings(settings?.retryRouting, scope);
+      const direct = tools?.vertexRoute?.(scope) === 'direct';
+      const note = direct ? undefined : tools?.retryKeyNote?.(scope);
+      keyRow.hidden = direct;
+      regionRow.hidden = !direct;
+      if (direct) {
+        region.value = route.vertexPolicy ?? 'smart';
+        regionHelp.textContent = region.value === 'native' ? '重试沿用各连接指定的区域。' :
+          region.value === 'global' ? '模型支持时先用 global，繁忙时可换区。' : '先用酒馆指定的区域，繁忙时尝试其他可用区域。';
+      }
+      key.hidden = Boolean(note);
+      key.setAttribute('aria-checked', String(!note && route.keyRotation));
+      nativeNote.hidden = !note;
+      nativeNote.textContent = note ?? '';
+      backup.setAttribute('aria-checked', String(route.backupEnabled));
+      key.disabled = backup.disabled = edit.disabled = !tools;
+      const primary = scope !== 'main' ? tools?.workflows?.connection(scope).profileId : undefined;
+      const count = route.profileIds.length - Number(!!primary && route.profileIds.includes(primary));
+      edit.dataset.selected = String(count > 0);
+      editLabel.textContent = count ? `已选 ${count} 项` : '选择连接';
+      edit.setAttribute('aria-label', name + ' · 选择备用连接，' + editLabel.textContent);
+      const modes = [];
+      if (direct) modes.push(region.selectedOptions[0].text);
+      else if (!note && route.keyRotation) modes.push('Key 轮换');
+      if (route.backupEnabled) modes.push(count ? `${count} 个备用` : '备用待选');
+      card.dataset.enabled = String(modes.length > 0);
+      summary.textContent = modes.join(' · ') || '未开启';
+    }
+  }
+
+  function attachToolPrompt(tile: HTMLElement, key: 'statusPrompt' | 'worldReportPrompt', label: string,
     tag: string, defaultPrompt: string) {
     const title = label + '增量提示词';
-    const preview = el('div', 'mm-tool-edit-preview');
-    const line = el('span', 'mm-tool-preview-line');
-    preview.append(line);
-    toolPreviewObserver?.observe(line);
     const content = el('div', 'mm-tool-prompt-content');
     const fields = el('div', 'mm-tool-editor-fields');
     const input = el('textarea', 'mm-tool-edit-input');
@@ -702,7 +976,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
     help.id = pickerId('tool-prompt-help');
     input.setAttribute('aria-describedby', help.id);
     const value = () => readToolSettings()?.[key] ?? defaultPrompt;
-    const { row, copy, edit } = createToolEditRow(title, `编辑${label}提示词`, () => {
+    const edit = toolEditorButton(`编辑${label}提示词`, () => {
       if (!tools) return;
       input.value = value();
       input.scrollTop = 0;
@@ -729,41 +1003,48 @@ export function createManagerView(host: Window, controller: ManagerController, t
     input.addEventListener('input', updateDraft);
     fields.append(inputLabel, reset);
     content.append(fields, input, help);
-    copy.append(preview);
-    feature.append(row);
-    return () => {
-      const text = value().trim();
-      const firstLine = text.split(/\r\n?|\n/, 1)[0];
-      if (line.textContent !== firstLine) line.textContent = firstLine;
-      preview.toggleAttribute('data-more', text.length > firstLine.length);
-      updateToolPreview(line);
-    };
+    tile.insertBefore(edit, tile.lastElementChild);
   }
-  const refreshStatusPrompt = createToolPrompt(status.feature, 'statusPrompt', '状态栏', 'status', DEFAULT_STATUS_PROMPT);
-  const refreshWorldReportPrompt = createToolPrompt(worldReport.feature, 'worldReportPrompt', '世界运行报告', 'wlog', WORLD_REPORT_PROMPT);
+  const [, statusEngine, worldReportEngine] = engines;
+  attachToolPrompt(statusEngine.tile, 'statusPrompt', '状态栏', 'status', DEFAULT_STATUS_PROMPT);
+  attachToolPrompt(worldReportEngine.tile, 'worldReportPrompt', '世界运行报告', 'wlog', WORLD_REPORT_PROMPT);
 
-  const tagIsolation = toolFeature('标签隔离', '隔离落单标签和思维链里的标签示例，让正常配对的标签继续美化。', Boolean(tools?.tagIsolationAvailable), () => {
-    if (tools?.tagIsolationAvailable) saveToolSettings({ tagIsolation: !readToolSettings()?.tagIsolation });
-  });
-  tagIsolation.feature.append(toolExample('思维链里提到', '这回合要输出 <status>', '正式状态栏', '美化完整的 <status>…</status>'));
   const customEditor = el('div', 'mm-tool-tags-content');
-  const customTags = createToolEditRow('隔离标签', '编辑隔离标签', () => {
-    if (!tools?.tagIsolationAvailable) return;
-    customInput.value = (readToolSettings()?.customTags ?? []).join('\n');
+  const builtinButtons = new Map<string, HTMLButtonElement>();
+  const editTags = toolEditorButton('编辑隔离标签', () => {
+    const saved = readToolSettings();
+    if (!saved) return;
+    for (const [tag, control] of builtinButtons) {
+      control.setAttribute('aria-pressed', String(!saved.disabledBuiltinTags?.includes(tag)));
+    }
+    customInput.value = (saved.customTags ?? []).join('\n');
     customInput.scrollTop = 0;
     updateCustomDraft();
-    openToolEditor(customTags.edit, '隔离标签', customEditor, customSave);
+    openToolEditor(editTags, '隔离标签', customEditor, customSave);
   });
+  editTags.disabled = !tools;
+  const tagIsolation = toolFeature('标签隔离', '隔离落单标签和思维链里的标签示例，让正常配对的标签继续美化。', Boolean(tools), () => {
+    saveToolSettings({ tagIsolation: !readToolSettings()?.tagIsolation });
+  }, editTags);
+  tagIsolation.feature.append(toolExample('思维链里提到', '这回合要输出 <status>', '正式状态栏', '美化完整的 <status>…</status>'));
   const builtinTitle = el('strong', 'mm-tag-label', '咩咩预设内置标签');
   builtinTitle.id = pickerId('builtin-isolation-tags');
   const builtinList = el('ul', 'mm-tag-list');
-  builtinList.tabIndex = 0;
   builtinList.setAttribute('aria-labelledby', builtinTitle.id);
   for (const tag of DEFAULT_ISOLATION_TAGS) {
     const item = el('li', '');
-    item.append(el('code', '', `<${tag}>`));
+    const control = el('button', 'mm-tag-chip');
+    control.type = 'button';
+    control.append(el('code', '', `<${tag}>`));
+    control.addEventListener('click', () => {
+      control.setAttribute('aria-pressed', String(control.getAttribute('aria-pressed') !== 'true'));
+      updateCustomDraft();
+    });
+    builtinButtons.set(tag, control);
+    item.append(control);
     builtinList.append(item);
   }
+  const disabledBuiltins = () => DEFAULT_ISOLATION_TAGS.filter(tag => builtinButtons.get(tag)?.getAttribute('aria-pressed') === 'false');
   const customLabel = el('label', 'mm-tag-label', '额外标签');
   const customInput = el('textarea', 'mm-tool-edit-input');
   customInput.id = pickerId('custom-isolation-tags');
@@ -776,10 +1057,10 @@ export function createManagerView(host: Window, controller: ManagerController, t
   const customFeedback = el('p', 'mm-hint');
   customFeedback.setAttribute('role', 'status');
   const customSave = button('保存', undefined, () => {
-    if (!tools?.tagIsolationAvailable) return;
+    if (!tools) return;
     const { names, invalid } = parseCustomTags(customInput.value);
     if (invalid.length) return;
-    saveToolSettings({ customTags: names });
+    saveToolSettings({ customTags: names, disabledBuiltinTags: disabledBuiltins() });
     dismissToolEditor();
   }, 'mm-primary');
   const builtinSection = el('div', 'mm-tool-tags-section');
@@ -787,52 +1068,74 @@ export function createManagerView(host: Window, controller: ManagerController, t
   const customSection = el('div', 'mm-tool-tags-section');
   customSection.append(customLabel, customInput, customHelp, customFeedback);
   customEditor.append(builtinSection, customSection);
-  customTags.row.hidden = !tools?.tagIsolationAvailable;
-  tagIsolation.feature.append(customTags.row);
   function updateCustomDraft() {
     const { names, invalid } = parseCustomTags(customInput.value);
-    customFeedback.textContent = invalid.length ? `请检查标签名「${invalid[0]}」。` : '';
+    const feedback = invalid.length ? `请检查标签名「${invalid[0]}」。` : '';
+    if (customFeedback.textContent !== feedback) customFeedback.textContent = feedback;
     customFeedback.hidden = !invalid.length;
     customInput.setAttribute('aria-invalid', String(Boolean(invalid.length)));
-    customSave.disabled = Boolean(invalid.length) || names.join('\n') === (readToolSettings()?.customTags ?? []).join('\n');
+    const saved = readToolSettings();
+    customSave.disabled = Boolean(invalid.length) || (
+      names.join('\n') === (saved?.customTags ?? []).join('\n') &&
+      disabledBuiltins().join('\n') === (saved?.disabledBuiltinTags ?? []).join('\n'));
   }
   customInput.addEventListener('input', updateCustomDraft);
-  const messageToolsCard = toolGroup('消息处理', pinyin.feature, unicode.feature, toolReply.feature, tagIsolation.feature);
-  const modelCard = toolGroup('模型设置', lowThinking.feature);
-  const conversationCard = toolGroup('对话状态', affinity.feature, status.feature, worldReport.feature);
+  const messageToolsCard = toolGroup('消息处理', inputFormat, autoRetry.feature, pinProvider.feature,
+    toolReply.feature, tagIsolation.feature, lowThinking.feature);
+  const conversationCard = toolGroup('对话状态', engineGrid);
+  conversationCard.classList.add('mm-engine-group');
   const transferHint = el('p', 'mm-hint mm-tools-transfer', '用酒馆的复制按钮复制最后一条完整回复，粘贴到新对话的开场白即可接续。');
   const toolsNotice = el('p', 'mm-hint mm-tools-notice');
   toolsNotice.setAttribute('role', 'status');
-  toolsBody.append(messageToolsCard, modelCard, conversationCard, transferHint, toolsNotice);
+  toolsBody.append(messageToolsCard, conversationCard, transferHint, toolsNotice);
   function updateMessageTools(saved = true) {
     const settings = readToolSettings();
-    const unicodeEnabled = Boolean(tools?.unicodeAvailable && settings?.input === 'unicode');
-    pinyin.control.setAttribute('aria-checked', String(Boolean(tools?.available && settings?.input === 'pinyin')));
-    unicode.control.setAttribute('aria-checked', String(unicodeEnabled));
-    toolReply.control.setAttribute('aria-checked', String(Boolean(tools?.unicodeAvailable && settings?.toolReply)));
-    lowThinking.control.setAttribute('aria-checked', String(Boolean(tools?.unicodeAvailable && settings?.lowThinking)));
-    affinity.control.setAttribute('aria-checked', String(Boolean(tools?.unicodeAvailable && settings?.affinity)));
-    status.control.setAttribute('aria-checked', String(Boolean(tools?.unicodeAvailable && settings?.status)));
-    worldReport.control.setAttribute('aria-checked', String(Boolean(tools?.unicodeAvailable && settings?.worldReport)));
-    tagIsolation.control.setAttribute('aria-checked', String(Boolean(tools?.tagIsolationAvailable && settings?.tagIsolation)));
+    const inputMode = settings?.input ?? 'off';
+    const pinyinEnabled = Boolean(tools?.available && inputMode === 'pinyin');
+    const unicodeEnabled = Boolean(tools?.unicodeAvailable && inputMode === 'unicode');
+    for (const input of inputButtons) {
+      input.checked = input.value === inputMode;
+      input.disabled = input.value === 'pinyin' ? !tools?.available :
+        input.value === 'unicode' ? !tools?.unicodeAvailable : !tools;
+    }
+    pinyinExample.hidden = !pinyinEnabled;
+    unicodeExample.hidden = !unicodeEnabled;
+    inputHint.textContent = pinyinEnabled ? '只转换你发送的消息，聊天里仍显示原文。' :
+      unicodeEnabled ? '转义本轮发给 AI 的文本，聊天里仍显示原文。' :
+        '拼音处理你发送的消息。Unicode 转义处理本轮上下文。';
+    const toolReplyEnabled = settings?.toolReply === true;
+    toolReply.control.setAttribute('aria-checked', String(toolReplyEnabled));
+    toolReplyModes.hidden = !toolReplyEnabled;
+    toolReplyModes.disabled = !toolReplyEnabled;
+    for (const input of toolReplyButtons) input.checked = input.value === (settings?.splitToolReply ? 'multiple' : 'single');
+    autoRetry.control.setAttribute('aria-checked', String(settings?.autoRetry === true));
+    updateRetryOptions(settings);
+    lowThinking.control.setAttribute('aria-checked', String(settings?.lowThinking === true));
+    pinProvider.control.setAttribute('aria-checked', String(settings?.pinProvider === true));
+    for (const { key, control } of engines) control.setAttribute('aria-checked', String(settings?.[key] === true));
+    tagIsolation.control.setAttribute('aria-checked', String(settings?.tagIsolation === true));
     replyOptions.hidden = !unicodeEnabled;
     replyOptions.disabled = !unicodeEnabled;
     for (const input of replyButtons) input.checked = input.value === (settings?.reply ?? 'plain');
-    refreshStatusPrompt();
-    refreshWorldReportPrompt();
-    toolsNotice.textContent = !saved ? '本次已生效，浏览器无法保存此设置。' :
+    const unsupported = tools?.settingWarnings?.(toolsPreset) ?? [];
+    const feedback = !saved ? '本次已生效，浏览器无法保存此设置。' : unsupported.length ?
+      '当前酒馆环境暂不支持：' + unsupported.join('、') + '。' :
       !tools?.available && !tools?.unicodeAvailable && !tools?.tagIsolationAvailable ? '当前宿主暂未提供预设工具所需的能力。' : '';
-    toolsNotice.hidden = !toolsNotice.textContent;
+    if (toolsNotice.textContent !== feedback) toolsNotice.textContent = feedback;
+    toolsNotice.hidden = !feedback;
   }
   function backFromPresetTools() {
     if (!toolEditorLayer.hidden) dismissToolEditor();
     else dismissPresetTools();
   }
-  const toolsActions = el('div', 'mm-dialog-actions');
-  const toolsBack = button('返回', 'back', backFromPresetTools, 'mm-secondary');
-  toolsBack.removeAttribute('title');
-  toolsActions.append(toolsBack);
-  toolsDialog.append(toolsHeading, toolsBody, toolsActions);
+  function presetToolActions(back: () => void) {
+    const actions = el('div', 'mm-dialog-actions mm-tool-dialog-actions');
+    const control = button('返回', 'back', back, 'mm-dock-back');
+    control.removeAttribute('title');
+    actions.append(control);
+    return actions;
+  }
+  toolsDialog.append(toolsHeading, toolsBody, mountActionCapsule(presetToolActions(backFromPresetTools)));
   toolsLayer.append(toolsDialog, toolEditorLayer);
   const toolsPresentation = createParameterPresentation(host, toolsLayer, toolsButton);
   let toolsClosing = false, toolsMotionEpoch = 0;
@@ -882,6 +1185,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
   function finishDialogMotions() {
     toolEditorMotion.finish();
     toolsPresentation.cancel();
+    workflowView?.finishMotion();
     presetDownload.finishMotion();
   }
   const dialogMotionPreference = host.matchMedia('(prefers-reduced-motion: reduce)');
@@ -895,8 +1199,8 @@ export function createManagerView(host: Window, controller: ManagerController, t
     frame.inert = true;
     presetDownload.open();
   }
-  frame.append(header, errorBox, categoryRow, scroll, footer);
-  panel.append(editorLayer, confirmLayer, launcherLayer, toolsLayer, presetDownload.layer);
+  frame.append(header, errorBox, categoryRow, scroll, homeDock);
+  panel.append(editorLayer, confirmLayer, launcherLayer, toolsLayer, usage.layer, presetDownload.layer);
   const parameterPresentation = createParameterPresentation(host, editorLayer, parametersButton);
   let parameterMotionEpoch = 0;
   listen(doc, 'pointerdown', ((event: PointerEvent) => {
@@ -908,24 +1212,27 @@ export function createManagerView(host: Window, controller: ManagerController, t
   fileInput.addEventListener('change', () => {
     const file = fileInput.files?.[0];
     fileInput.value = '';
-    if (!file || disposed || controller.state.busy || fileBusy) return;
-    const expected = controller.state.snapshot;
+    if (!file || disposed || fileBusy || busy()) return;
+    const request = ++importRequest;
+    const expected = controller.state.snapshot?.name;
+    const chat = controller.binding?.state.chat.key;
+    const epoch = controller.binding?.state.epoch;
     fileBusy = true;
     render();
     void file
       .text()
       .then(async text => {
-        if (disposed) return;
-        if (
-          controller.state.snapshot?.revision !== expected?.revision ||
-          controller.state.snapshot?.name !== expected?.name
-        )
-          throw new Error('读取文件期间当前预设已变化，请重新导入。');
+        if (disposed || request !== importRequest) return;
+        if (controller.state.snapshot?.name !== expected || chat !== controller.binding?.state.chat.key ||
+            epoch !== controller.binding?.state.epoch || cleanBlocked() || controller.state.draft ||
+            controller.state.parametersDraft || controller.migration.state.open)
+          throw new Error('读取文件期间目标或编辑状态改变，已保留当前工作，未自动应用新预设。');
         fileBusy = false;
         await run(() => controller.importText(file.name.replace(/\.json$/i, ''), text));
       })
-      .catch(showLocalError)
+      .catch(error => { if (request === importRequest && !disposed) showLocalError(error); })
       .finally(() => {
+        if (request !== importRequest) return;
         fileBusy = false;
         if (!disposed) render();
       });
@@ -943,6 +1250,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
     submit: () => Promise<void>,
     dangerous = false,
     cancelLabel = '取消',
+    keepDraft?: () => void,
   ) {
     menu.hidden = true;
     moreButton.setAttribute('aria-expanded', 'false');
@@ -950,13 +1258,14 @@ export function createManagerView(host: Window, controller: ManagerController, t
     const previous = doc.activeElement as HTMLElement | null;
     const expected = controller.state.snapshot;
     const expectedLocal = controller.revision();
-    const box = el('section', 'mm-dialog');
+    const box = el('section', 'mm-dialog mm-capsule-surface');
+    if (keepDraft) box.classList.add('mm-draft-close');
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-label', title);
     const heading = el('div', 'mm-dialog-head');
     heading.append(el('h3', '', title));
-    const bodyWrap = el('div', 'mm-dialog-body');
+    const bodyWrap = el('div', 'mm-dialog-body mm-capsule-scroll');
     bodyWrap.append(body);
     const dialogError = el('div', 'mm-inline-error');
     dialogError.setAttribute('role', 'alert');
@@ -1005,8 +1314,14 @@ export function createManagerView(host: Window, controller: ManagerController, t
         dangerous ? 'mm-danger' : 'mm-primary',
       ),
     );
-    row.append(cancel, accept);
-    box.append(heading, bodyWrap, row);
+    row.append(cancel);
+    if (keepDraft) row.append(button('暂时收起', undefined, () => {
+      if (submitting || disposed) return;
+      dismiss();
+      keepDraft();
+    }, 'mm-primary'));
+    row.append(accept);
+    box.append(heading, bodyWrap, mountActionCapsule(row));
     confirmLayer.replaceChildren(box);
     confirmLayer.hidden = false;
     confirmClose = () => {
@@ -1022,10 +1337,9 @@ export function createManagerView(host: Window, controller: ManagerController, t
     const input = writeControl(el('input'));
     input.type = 'text';
     input.value = initial;
-    input.maxLength = 200;
     label.append(el('span', '', '预设名称'), input);
     if (title === '新建预设')
-      label.append(el('p', 'mm-hint', '使用酒馆原始 Default 模板。API 连接按酒馆的绑定开关处理。'));
+      label.append(el('p', 'mm-hint', '优先使用酒馆原始 Default 模板。没有模板时使用当前设置。'));
     dialog(title, label, '保存', async () => {
       const value = input.value.trim();
       if (!value) throw new Error('请输入预设名称。');
@@ -1042,7 +1356,8 @@ export function createManagerView(host: Window, controller: ManagerController, t
   function renderParametersEditor() {
     const state = controller.state, draft = state.parametersDraft;
     if (!draft || !state.snapshot) return;
-    const managedThinking = tools?.settings(state.snapshot.name).lowThinking === true;
+    const settings = tools?.settings(state.snapshot.name);
+    const managedThinking = settings?.lowThinking === true;
     const key = `${state.snapshot.name}\0preset-parameters\0${managedThinking}`;
     if (editorKey === key && editorLayer.dataset.parameterMotion !== 'closing') return;
     const motionEpoch = ++parameterMotionEpoch;
@@ -1051,19 +1366,23 @@ export function createManagerView(host: Window, controller: ManagerController, t
     editorKey = key;
     const base = state.pendingRaw ?? state.snapshot.raw;
     const raw = { ...base, ...missingParameterDefaults(base), ...draft.patch };
-    const box = el('section', 'mm-dialog mm-editor-dialog mm-parameters-dialog');
+    const box = el('section', 'mm-dialog mm-editor-dialog mm-parameters-dialog mm-capsule-surface');
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
     const { head, title } = presetDialogHeading('预设参数设置', 'settings', state.snapshot.name);
     box.setAttribute('aria-labelledby', title.id);
-    const form = el('form', 'mm-dialog-body');
+    const form = el('form', 'mm-dialog-body mm-capsule-scroll');
     const section = (title: string) => {
       const group = el('section', 'mm-parameters-section');
       group.append(el('h4', 'mm-parameters-section-title', title)); form.append(group); return group;
     };
     const lengthGroup = section('生成长度'), samplingGroup = section('采样设置');
+    const editedNumbers = new Set<HTMLInputElement>();
+    let syncTemperature: (() => void) | undefined;
     for (const spec of NUMERIC_PARAMETERS) {
       const input = writeControl(el('input'));
-      input.type = 'number'; input.min = String(spec.min); input.max = String(spec.max); input.step = String(spec.step);
+      input.type = 'number'; input.min = String(spec.min);
+      if (spec.key !== 'temperature') input.max = String(spec.max);
+      input.step = spec.step === 1 ? '1' : 'any';
       input.setAttribute('aria-label', spec.label);
       input.value = typeof raw[spec.key] === 'number' ? String(raw[spec.key]) : '';
       input.placeholder = raw[spec.key] === undefined ? '原生默认' : '保留原值';
@@ -1072,20 +1391,39 @@ export function createManagerView(host: Window, controller: ManagerController, t
       let range: HTMLInputElement | undefined;
       const paintRange = () => {
         if (!range) return;
-        const progress = 100 * (Number(range.value) - spec.min) / (spec.max - spec.min);
+        const progress = 100 * (Number(range.value) - spec.min) / (Number(range.max) - spec.min);
         range.style.setProperty('--mm-range-progress', `${Math.max(0, Math.min(100, progress))}%`);
       };
       // Length fields stay exact numbers; native model/unlock limits remain authoritative.
       if (spec.step !== 1) {
         wrap.classList.add('mm-parameter-sampling');
-        range = writeControl(el('input')); range.type = 'range'; range.min = input.min; range.max = input.max; range.step = input.step;
+        range = writeControl(el('input')); range.type = 'range'; range.min = input.min;
+        range.max = String(spec.max); range.step = String(spec.step);
+        if (spec.key === 'temperature') {
+          // The native provider can change while this dialog is open. Apply its
+          // current slider bound to manual edits only, never to imported data.
+          const slider = range;
+          syncTemperature = () => {
+            const max = Number(doc.querySelector<HTMLInputElement>('#temp_openai')?.max);
+            if (Number.isFinite(max) && max > spec.min) input.max = String(max);
+            else input.removeAttribute('max');
+            slider.max = input.max || String(spec.max);
+            if (input.value !== '') slider.value = input.value;
+            paintRange();
+          };
+          slider.addEventListener('focus', syncTemperature);
+          input.addEventListener('focus', syncTemperature);
+          syncTemperature();
+        }
         range.value = input.value || String(spec.min); range.setAttribute('aria-label', `${spec.label}滑块`); paintRange();
         range.addEventListener('input', () => {
+          editedNumbers.add(input);
           input.value = range!.value; paintRange(); controller.draftParameters({ [spec.key]: Number(input.value) });
         });
         wrap.append(range);
       }
       input.addEventListener('input', () => {
+        editedNumbers.add(input);
         controller.draftParameters({ [spec.key]: input.value === '' ? null : Number(input.value) });
         if (range && input.value !== '' && input.validity.valid) { range.value = input.value; paintRange(); }
       });
@@ -1133,6 +1471,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
     const positionPicker = () => {
       if (choices.hidden) return;
       const bounds = form.getBoundingClientRect(), anchor = picker.getBoundingClientRect(), origin = box.getBoundingClientRect();
+      bounds.height = Math.max(0, Math.min(bounds.bottom, parameterDock.getBoundingClientRect().top) - bounds.top);
       if (!box.isConnected || panel.hidden || editorLayer.hidden || anchor.bottom <= bounds.top + 8 || anchor.top >= bounds.bottom - 8) {
         closePicker(); return;
       }
@@ -1175,16 +1514,22 @@ export function createManagerView(host: Window, controller: ManagerController, t
     };
     for (const target of [pickerField, choices]) {
       target.addEventListener('keydown', pickerKeydown);
-      target.addEventListener('focusout', event => { if (!containsPicker(event.relatedTarget as Node | null)) closePicker(); });
+      target.addEventListener('focusout', event => { if (!pickerEscape.keepOnComposerFocus(event) && !containsPicker(event.relatedTarget as Node | null)) closePicker(); });
     }
     showValue(); pickerField.append(el('span', 'mm-parameter-label', '推理强度'), picker); outputGroup.append(pickerField);
     form.append(el('p', 'mm-hint', '实际支持情况沿用酒馆和模型规则，未显示的参数保持不变。'));
     const error = el('div', 'mm-inline-error'); error.dataset.editorError = 'true'; error.setAttribute('role', 'alert'); form.append(error);
     const actions = el('div', 'mm-dialog-actions');
     actions.append(button('取消', undefined, () => controller.cancelParameters(), 'mm-secondary'),
-      writeControl(button('保存', undefined, () => { if (form.reportValidity()) void run(() => controller.saveParameters()); }, 'mm-primary')));
+      writeControl(button('保存', undefined, () => {
+        // An untouched imported value can fall outside this model's widgets.
+        syncTemperature?.();
+        for (const input of editedNumbers) if (!input.reportValidity()) return;
+        void run(() => controller.saveParameters());
+      }, 'mm-primary')));
     form.addEventListener('submit', event => event.preventDefault());
-    box.append(head, form, actions, choices, shadows.layer); editorLayer.replaceChildren(box); editorLayer.hidden = false;
+    const parameterDock = mountActionCapsule(actions);
+    box.append(head, form, parameterDock, choices, shadows.layer); editorLayer.replaceChildren(box); editorLayer.hidden = false;
     form.scrollTop = 0;
     void parameterPresentation.run(box, true).then(() => {
       if (!disposed && motionEpoch === parameterMotionEpoch && !panel.hidden && controller.state.parametersDraft && box.isConnected)
@@ -1221,26 +1566,20 @@ export function createManagerView(host: Window, controller: ManagerController, t
     if (key === editorKey) return;
     disposeEditorPickers();
     ++parameterMotionEpoch; parameterPresentation.cancel();
-    const prompt = (state.pendingRaw ?? state.snapshot?.raw)?.prompts.find(item => item.identifier === draft.id);
+    const prompt = (state.pendingRaw ?? state.snapshot?.raw)?.prompts?.find?.(item => item?.identifier === draft.id);
     if (!prompt) return;
     editorKey = key;
     const value = { ...prompt, ...draft.patch };
-    const box = el('section', 'mm-dialog mm-editor-dialog');
+    const box = el('section', 'mm-dialog mm-editor-dialog mm-prompt-editor mm-capsule-surface');
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-label', '编辑条目');
-    const head = el('div', 'mm-dialog-head');
-    head.append(
-      el('h3', '', '编辑条目'),
-      button('取消编辑', 'close', () => {
-        if (!controller.state.busy) controller.cancelEdit();
-      }),
-    );
-    const form = el('form');
-    form.className = 'mm-dialog-body';
+    const { head } = presetDialogHeading('编辑条目', 'edit', '保存后需点主界面保存同步酒馆');
+    const form = el('form', 'mm-dialog-body mm-capsule-scroll');
     const title = writeControl(el('input'));
     title.type = 'text';
     title.value = value.name ?? '';
+    title.placeholder = '条目标题';
     title.addEventListener('input', () => controller.draft({ name: title.value }));
     const role = writeControl(button('身份', undefined, undefined, 'mm-parameter-picker'));
     const roles:Array<readonly[string,string]> = [...EDITOR_ROLES];
@@ -1250,47 +1589,84 @@ export function createManagerView(host: Window, controller: ManagerController, t
     const content = writeControl(el('textarea'), !prompt.marker);
     content.value = value.content ?? '';
     content.spellcheck = false;
-    content.addEventListener('input', () => controller.draft({ content: content.value }));
-    form.append(
-      el('p', 'mm-hint', '此处保存只更新未保存修改；点击分类右侧的保存图标后才同步酒馆。'),
-      field('标题', title),
-      field('身份', role),
-      field(prompt.marker ? '内容（由 SillyTavern 动态生成）' : '内容', content),
-    );
-    const details = el('details', 'mm-advanced-settings');
-    const summary = el('summary', 'mm-advanced-summary');
-    const summaryIcon = el('span', 'mm-advanced-icon');
-    summaryIcon.append(createIcon(doc, 'sliders'));
-    const summaryText = el('span', 'mm-advanced-summary-title', '高级设置');
-    const summaryChevron = createIcon(doc, 'chevron');
-    summaryChevron.classList.add('mm-advanced-chevron');
-    summary.append(summaryIcon, summaryText, summaryChevron);
-    details.append(summary);
-    details.addEventListener('toggle', () => {
-      if (details.open && details.isConnected && details.childElementCount === 1) {
-        details.append(buildAdvancedSettings(value, box, form));
-      }
+    const metadata = el('div', 'mm-editor-meta-row');
+    metadata.append(field('标题', title), field('身份', role));
+    const contentLabel = prompt.marker ? '内容（由 SillyTavern 动态生成）' : '内容';
+    content.setAttribute('aria-label', contentLabel);
+    const contentField = field(contentLabel, content);
+    contentField.classList.add('mm-editor-content-field');
+    const charCount = el('span', 'mm-hint mm-editor-char-count', `${content.value.length} 字`);
+    charCount.setAttribute('aria-hidden', 'true');
+    contentField.append(charCount);
+    content.addEventListener('input', () => {
+      const value = content.value;
+      const label = `${value.length} 字`;
+      if (charCount.textContent !== label) charCount.textContent = label;
+      controller.draft({ content: value });
     });
-    form.append(details);
+    const contentPage = el('div', 'mm-editor-content-page');
+    contentPage.append(metadata, contentField);
+    const advancedPage = el('div', 'mm-editor-advanced-page');
+    form.append(contentPage, advancedPage);
     const error = el('div', 'mm-inline-error');
     error.dataset.editorError = 'true';
     error.setAttribute('role', 'alert');
     form.append(error);
+    const editorTabs = el('nav');
+    editorTabs.setAttribute('role', 'tablist');
+    editorTabs.setAttribute('aria-label', '编辑条目选项');
+    const selectContent = button('正文', 'edit', () => selectPage(false), '');
+    const selectAdvanced = button('高级设置', 'sliders', () => selectPage(true), '');
+    for (const [control, section] of [[selectContent, contentPage], [selectAdvanced, advancedPage]] as const) {
+      control.id = pickerId('editor-tab');
+      section.id = pickerId('editor-panel');
+      control.setAttribute('role', 'tab');
+      control.setAttribute('aria-controls', section.id);
+      section.setAttribute('role', 'tabpanel');
+      section.setAttribute('aria-labelledby', control.id);
+      section.tabIndex = 0;
+      control.addEventListener('keydown', event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const advanced = event.key === 'End' || event.key !== 'Home' && control === selectContent;
+        selectPage(advanced);
+        (advanced ? selectAdvanced : selectContent).focus({ preventScroll: true });
+      });
+    }
+    editorTabs.append(selectContent, selectAdvanced);
+    function selectPage(advanced: boolean) {
+      if (box.hasAttribute('data-writing')) editorViewport.reset();
+      if (advanced && !advancedPage.childElementCount) advancedPage.append(buildAdvancedSettings(value, box, form));
+      box.dataset.editorTab = advanced ? 'advanced' : 'content';
+      contentPage.hidden = advanced;
+      advancedPage.hidden = !advanced;
+      for (const [control, active] of [[selectContent, !advanced], [selectAdvanced, advanced]] as const) {
+        control.setAttribute('aria-selected', String(active));
+        control.tabIndex = active ? 0 : -1;
+      }
+      form.scrollTop = 0;
+    }
+    selectPage(false);
     const row = el('div', 'mm-dialog-actions');
     row.append(
-      button('取消', undefined, () => {
+      button('取消', 'close', () => {
         if (!controller.state.busy) controller.cancelEdit();
-      }, 'mm-secondary'),
-      writeControl(button('保存', undefined, () => {
-        if (details.querySelector('input:invalid')) details.open = true;
+      }, 'mm-dock-back'),
+      writeControl(button('保存', 'check', () => {
+        if (advancedPage.querySelector('input:invalid')) selectPage(true);
         if (form.reportValidity()) void run(() => controller.saveEdit());
-      }, 'mm-primary')),
+      }, 'mm-primary mm-dock-primary')),
     );
     form.addEventListener('submit', event => event.preventDefault());
-    box.append(head, form, row);
+    const sheet = el('div', 'mm-editor-sheet');
+    sheet.append(head, form);
+    box.append(sheet, mountActionCapsule(row, editorTabs));
     editorLayer.replaceChildren(box);
     editorLayer.hidden = false;
-    title.focus({ preventScroll: true });
+    // Opening the page should not open the phone keyboard before a player
+    // chooses a field.
+    head.querySelector('h3')?.focus({ preventScroll: true });
   }
   function buildAdvancedSettings(value: Row['prompt'], box: HTMLElement, form: HTMLFormElement) {
     const advanced = el('div', 'mm-advanced');
@@ -1311,17 +1687,12 @@ export function createManagerView(host: Window, controller: ManagerController, t
     ] as const) {
       const input = writeControl(el('input'));
       input.type = 'number';
-      input.min = '0';
-      input.step = '1';
+      input.step = 'any';
       input.placeholder = '保留默认';
       input.value = value[keyName] === undefined ? '' : String(value[keyName]);
       input.addEventListener('input', () => {
-        input.setCustomValidity('');
-        if (input.value === '' && controller.state.draft?.patch[keyName] !== undefined) {
-          input.setCustomValidity('请填写整数；要放弃本次修改，请取消编辑。');
-        } else if (input.value !== '' && input.validity.valid && Number.isSafeInteger(Number(input.value))) {
-          controller.draft({ [keyName]: Number(input.value) });
-        }
+        const number = readInjectionNumber(input, keyName);
+        if (Number.isFinite(number)) controller.draft({ [keyName]: number });
       });
       numericRow.append(field(label, input));
     }
@@ -1329,7 +1700,6 @@ export function createManagerView(host: Window, controller: ManagerController, t
     const triggerGroup = el('section', 'mm-advanced-group mm-advanced-triggers');
     const triggerTitle = el('h4', '', '触发条件');
     const triggerState = el('span', 'mm-advanced-selection');
-    triggerState.setAttribute('role', 'status');
     triggerTitle.id = pickerId('triggers');
     const triggerHeading = el('div', 'mm-advanced-heading');
     triggerHeading.append(triggerTitle, triggerState);
@@ -1376,11 +1746,14 @@ export function createManagerView(host: Window, controller: ManagerController, t
     wrap.append(input, mark, el('span', 'mm-check-copy', label));
     return wrap;
   }
+  function promptLabel(prompt: Row['prompt']) {
+    return typeof prompt.name === 'string' && prompt.name.trim() ? prompt.name : prompt.identifier;
+  }
   function setCardEnabled(node: HTMLElement, toggle: HTMLButtonElement, row: Row) {
     if (!row.enabled && node.dataset.enabled === 'true') node.querySelector('.mm-card-activation')?.remove();
     node.dataset.enabled = String(row.enabled);
     toggle.setAttribute('aria-checked', String(row.enabled));
-    toggle.setAttribute('aria-label', `${row.prompt.name || row.prompt.identifier}：${row.enabled ? '关闭' : '开启'}`);
+    toggle.setAttribute('aria-label', `${promptLabel(row.prompt)}：${row.enabled ? '关闭' : '开启'}`);
   }
   function playCardActivation(node: HTMLElement) {
     if (panel.hidden || !node.isConnected || !node.animate || host.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -1406,17 +1779,19 @@ export function createManagerView(host: Window, controller: ManagerController, t
     node.tabIndex = 0;
     node.setAttribute(
       'aria-label',
-      `${prompt.name ?? prompt.identifier}${row.attached ? '，Alt 加上下键排序' : '，已解锁'}`,
+      `${promptLabel(prompt)}${row.attached ? '，Alt 加上下键排序' : '，已解锁'}`,
     );
     const text = el('div', 'mm-card-text');
-    const title = el('div', 'mm-card-title', prompt.name || prompt.identifier);
-    title.title = prompt.name || prompt.identifier;
+    const title = el('div', 'mm-card-title', promptLabel(prompt));
+    title.title = promptLabel(prompt);
     const kind = prompt.marker
       ? '动态 Marker'
       : prompt.system_prompt !== false
         ? '内建条目'
         : ({ system: '系统', user: '用户', assistant: 'AI 助手' }[prompt.role ?? ''] ?? '自定义身份');
-    text.append(title, el('div', 'mm-card-meta', kind));
+    const meta = el('div', 'mm-card-meta', row.ambiguity ?? kind);
+    meta.append(el('span', 'mm-card-usage'));
+    text.append(title, meta);
     const controls = el('div', 'mm-card-actions');
     controls.append(
       writeControl(
@@ -1441,12 +1816,12 @@ export function createManagerView(host: Window, controller: ManagerController, t
       controls.append(unlock);
     } else {
       controls.append(
-        writeControl(button('重新挂接到发送顺序', 'link', () => void run(() => controller.attach(prompt.identifier)))),
+        writeControl(button('重新挂接到发送顺序', 'link', () => void run(() => controller.attach(prompt.identifier))), !row.ambiguity),
         writeControl(
           button('删除条目', 'trash', () =>
             confirmDialog(
               '删除条目',
-              `确定删除「${prompt.name || prompt.identifier}」吗？\n此操作会从当前预设删除该条目及其排序引用。`,
+              `确定删除「${promptLabel(prompt)}」吗？\n此操作会从当前预设删除该条目及其排序引用。`,
               () => controller.deletePrompt(prompt.identifier),
             ),
           ),
@@ -1475,36 +1850,56 @@ export function createManagerView(host: Window, controller: ManagerController, t
     const editorError = editorLayer.querySelector<HTMLElement>('[data-editor-error]');
     if (editorError && editorError.textContent !== error) editorError.textContent = error;
   }
-  function cleanBlocked() {
+  function cleanBlocked(hasSnapshot = Boolean(controller.state.snapshot)) {
     const state = controller.state;
-    return state.busy || fileBusy || !state.snapshot || state.dirty || state.conflict ||
+    return busy() || !hasSnapshot || state.dirty || state.conflict ||
       Boolean(controller.binding && controller.binding.state.status !== 'ready');
   }
   let lastCleanBlocked: boolean | undefined;
-  function updateSessionControls() {
+  function updateSessionControls(hasSelection: boolean) {
     const state = controller.state;
-    saveChangesButton.disabled = state.busy || fileBusy || !state.dirty || state.conflict;
-    closeButton.disabled = state.busy || fileBusy;
-    refreshButton.disabled = state.busy || fileBusy;
-    const blocked = cleanBlocked();
+    workflowView?.update();
+    saveChangesButton.disabled = busy() || !state.dirty || state.conflict;
+    // Hiding the window does not cancel a write or discard its draft.
+    closeButton.disabled = false;
+    refreshButton.disabled = busy();
+    const empty=state.snapshot?.names.length===0;
+    const blocked = cleanBlocked() || empty;
     if (lastCleanBlocked !== blocked) {
       lastCleanBlocked = blocked;
       for (const node of cleanControls) node.disabled = blocked;
-      for (const choice of presetChoices.children) (choice as HTMLButtonElement).disabled = blocked;
+    }
+    newPresetButton.disabled=cleanBlocked();
+    importButton.disabled=fileBusy || newPresetButton.disabled;
+    const preview = controller.loadedPreview?.();
+    resumeChoice();
+    if (openReceipt && (!sameReceipt(openReceipt) || (!busy() && controller.binding?.state.status === 'ready'))) openReceipt = undefined;
+    const chooseBlocked = empty || (!openReceipt && cleanBlocked(hasSelection) && !canSwitchWhileSaving());
+    const browsePreview = preview && !busy() && !state.dirty && !state.conflict;
+    const previewChoices = browsePreview ? controller.previewChoices?.() : undefined;
+    presetSelect.disabled = chooseBlocked && !browsePreview;
+    for (const node of presetChoices.children) {
+      const choice = node as HTMLButtonElement;
+      choice.disabled = previewChoices ? !previewChoices.has(choice.dataset.value!) : chooseBlocked;
     }
     if (presetSelect.disabled || state.draft || state.parametersDraft) closePresetChoices();
     sessionActions.dataset.dirty = String(state.dirty);
     refreshButton.title = state.dirty ? '放弃未保存修改并重新读取酒馆实际状态' : '重新读取实际状态';
     const binding = controller.binding?.state;
     updateBindingControls();
-    const bindingHint = binding?.status === 'paused-dirty' ? '预设有未保存修改；处理后将应用当前对话预设。'
+    const editing = state.dirty && state.snapshot?.name;
+    const bindingHint = editing && controller.binding?.detachedDraft && binding?.appliedName && binding.appliedName !== editing
+      ? `正在编辑「${editing}」 · 聊天使用「${binding.appliedName}」`
+      : binding?.status === 'paused-dirty' ? '草稿已保留，聊天会使用当前对话绑定的预设。'
       : binding?.error || (binding?.status === 'reconciling' ? '正在协调当前对话预设 · 确认前暂停生成'
-      : binding?.mode === 'missing' ? '当前对话绑定的预设已不存在，正在使用默认预设。' : '');
+      : binding?.mode === 'missing' && binding.appliedName && binding.appliedName === binding.defaultName
+        ? '当前对话绑定的预设已不存在，正在使用默认预设。' : '');
     const footerMessage = fileBusy ? '正在读取导入文件…'
-      : state.busy ? '正在处理并核对酒馆状态…'
+      : controller.binding?.savingSelection ? '预设已应用，正在保存对话绑定…'
+      : busy() ? '正在处理并核对酒馆状态…'
       : bindingHint ? bindingHint
       : state.dirty ? '有未保存修改 · 尚未同步酒馆'
-      : (!localError && !state.error && state.notice) || (state.category === '全部' ? '本地管理 · 内容不会上传' : '分类排序只调整可见条目，其他条目位置保留');
+      : state.category === '全部' ? '本地管理 · 内容不会上传' : '分类排序只调整可见条目，其他条目位置保留';
     if (footerHint.textContent !== footerMessage) footerHint.textContent = footerMessage;
     footerHint.title = footerMessage;
   }
@@ -1512,73 +1907,146 @@ export function createManagerView(host: Window, controller: ManagerController, t
     const binding = controller.binding?.state;
     if (!binding) return;
     const labels = { 'no-chat': '无对话', initializing: '正在建立绑定', bound: '此对话', missing: '此对话 · 绑定缺失' };
-    const label = `当前使用预设 · ${labels[binding.mode]}`;
+    const draftName = controller.binding?.detachedDraft && controller.state.dirty ? controller.state.snapshot?.name : undefined;
+    const label = controller.state.snapshot?.names.length === 0 ? '当前使用预设'
+      : draftName && draftName !== binding.appliedName ? '正在编辑的预设' : `当前使用预设 · ${labels[binding.mode]}`;
     if (presetLabel.textContent !== label) presetLabel.textContent = label;
-    const applied = binding.appliedName;
-    if (binding.status === 'error') showPresetValue('', '预设确认失败，请重新读取');
+    const preview = controller.state.snapshot ? undefined : controller.loadedPreview?.();
+    const saving = controller.binding?.savingSelection;
+    const applied = saving?.name ?? openReceipt?.name ?? binding.appliedName;
+    const chatUsesAnother = !!draftName && !!applied && draftName !== applied;
+    const {nextPreset, savedForTurn} = controller.state;
+    const scope = chatUsesAnother ? `聊天使用「${applied}」 · 下方为草稿`
+      : nextPreset ? `本轮结束后切换至「${nextPreset}」`
+      : savedForTurn ? '修改已保存 · 本轮结束后生效' : '';
+    if (draftScope.textContent !== scope) draftScope.textContent = draftScope.title = scope;
+    if (subtitle.hidden !== !!scope) subtitle.hidden = !!scope;
+    if (draftScope.hidden === !!scope) draftScope.hidden = !scope;
+    if (draftName) showPresetValue(draftName);
+    else if (saving) showPresetValue(saving.name);
+    else if (preview) showPresetValue(preview.name);
+    else if (binding.status === 'error') showPresetValue('', '预设确认失败，请重新读取');
     else showPresetValue(applied ?? '');
     const isDefault = Boolean(applied && applied === binding.defaultName);
     defaultButton.setAttribute('aria-pressed', String(isDefault));
-    defaultButton.title = isDefault ? '当前为默认预设' : '将当前预设设为默认';
+    defaultButton.title = draftName && applied && draftName !== applied
+      ? (isDefault ? `「${applied}」为默认预设` : `将聊天使用的「${applied}」设为默认`)
+      : isDefault ? '当前为默认预设' : '将当前预设设为默认';
     defaultButton.setAttribute('aria-label', defaultButton.title);
-    defaultButton.disabled = !applied || binding.status !== 'ready' || controller.state.busy || controller.state.dirty || fileBusy;
+    defaultButton.disabled = !!preview || !applied || !['ready','paused-dirty'].includes(binding.status) || busy() ||
+      applied !== binding.targetName;
   }
-  let lastRender: { snapshot: unknown; pending: unknown; draft: unknown; parameters: unknown; revision: number; category: string; busy: boolean; file: boolean } | null = null;
-  let renderedRows: { name?: string; revision?: string; pending: unknown; category: string } | undefined;
+  let lastRender: { snapshot: unknown; selection: unknown; preview: unknown; pending: unknown; draft: unknown; parameters: unknown; revision: number; category: string; busy: boolean; file: boolean } | null = null;
+  let renderedRows: { name?: string; revision?: string; preview: unknown; pending: unknown; category: string } | undefined;
   let lastWriteBlocked: boolean | undefined;
   function render() {
     if (disposed || panel.hidden) return;
     const state = controller.state;
     if (toolsPreset && (state.snapshot?.name !== toolsPreset || (tools && tools.presetName() !== toolsPreset)))
       dismissPresetTools(false);
-    const key = { snapshot: state.snapshot, pending: state.pendingRaw, draft: state.draft, parameters: state.parametersDraft, revision: state.localRevision, category: state.category, busy: state.busy, file: fileBusy };
+    const selection = controller.presetSelection?.() ?? state.snapshot;
+    const preview = state.snapshot ? undefined : controller.loadedPreview?.();
+    const key = { snapshot: state.snapshot, selection, preview, pending: state.pendingRaw, draft: state.draft, parameters: state.parametersDraft, revision: state.localRevision, category: state.category, busy: busy(), file: fileBusy };
     if (lastRender && Object.keys(key).every(k => key[k as keyof typeof key] === lastRender![k as keyof typeof key])) {
-      updateSessionControls(); renderStatus(); return;
+      updateSessionControls(Boolean(selection)); renderStatus(); return;
     }
     lastRender = key;
-    if (drag && (drag.revision !== controller.revision() || drag.category !== state.category || state.busy))
+    if (drag && (drag.revision !== controller.revision() || drag.category !== state.category || busy()))
       cancelDrag();
-    const namesKey = JSON.stringify(state.snapshot?.names ?? []);
+    const namesKey = JSON.stringify(selection?.names ?? []);
     if (presetSelect.dataset.names !== namesKey) {
       closePresetChoices(); presetChoices.replaceChildren();
-      for (const name of state.snapshot?.names ?? []) {
+      for (const name of selection?.names ?? []) {
         const choice = writeControl(button(name, undefined, () => {
-          if (presetSelect.disabled) return;
-          const changed = name !== presetSelect.dataset.value;
+          if (choice.disabled) return;
+          const changed = name !== (state.nextPreset ?? presetSelect.dataset.value);
+          const receipt = openReceipt;
           closePresetChoices(true); delete presetControl.dataset.keyboardFocus; cancelDrag();
-          if (changed) void run(() => controller.select(name));
+          if (!changed) return;
+          if (receipt && !canSwitchWhileSaving() && cleanBlocked()) {
+            if (sameReceipt(receipt)) nextChoice = { ...receipt, next: name };
+            return;
+          }
+          void run(() => controller.select(name), true);
         }, 'mm-parameter-option'));
-        choice.dataset.clean = 'true'; choice.dataset.value = name; choice.disabled = cleanBlocked();
+        choice.dataset.clean = 'true'; choice.dataset.value = name;
         choice.setAttribute('role', 'option'); choice.tabIndex = -1;
         choice.append(createIcon(doc, 'check')); presetChoices.append(choice);
       }
       presetSelect.dataset.names = namesKey;
       delete presetSelect.dataset.value;
     }
-    // Show only the confirmed state; selection still goes through Controller/Binding.
-    if (!controller.binding) showPresetValue(state.snapshot?.name ?? '');
-    const rowKey = { name: state.snapshot?.name, revision: state.snapshot?.revision, pending: state.pendingRaw, category: state.category };
+    if (!controller.binding) showPresetValue(state.snapshot?.name ?? preview?.name ?? '');
+    const display = controller.binding?.savingSelection ?? state.snapshot;
+    const rowKey = { name: display?.name, revision: display?.revision, preview, pending: state.pendingRaw, category: state.category };
     if (!renderedRows || renderedRows.name !== rowKey.name || renderedRows.revision !== rowKey.revision ||
-        renderedRows.pending !== rowKey.pending || renderedRows.category !== rowKey.category) {
+        renderedRows.preview !== preview || renderedRows.pending !== rowKey.pending || renderedRows.category !== rowKey.category) {
       renderRows();
       renderedRows = rowKey;
     }
     renderEditor();
     renderStatus();
-    const blocked = state.busy || fileBusy || !state.snapshot;
+    const blocked = busy() || !state.snapshot?.name;
     if (lastWriteBlocked !== blocked) {
       lastWriteBlocked = blocked;
       // Newly created controls already inherit this state in writeControl.
       for (const node of panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>('[data-write]:not([data-clean])'))
         node.disabled = blocked || node.dataset.permitted === 'false';
     }
-    updateSessionControls();
-    const busy = String(state.busy || fileBusy);
-    if (frame.getAttribute('aria-busy') !== busy) frame.setAttribute('aria-busy', busy);
+    updateSessionControls(Boolean(selection));
+    const ariaBusy = String(busy());
+    if (frame.getAttribute('aria-busy') !== ariaBusy) frame.setAttribute('aria-busy', ariaBusy);
   }
 
+  // An empty query restores all rows. Only the close button dismisses the field.
+  function setSearchOpen(open: boolean) {
+    searchButton.setAttribute('aria-expanded', String(open));
+    search.toggleAttribute('data-open', open);
+    searchInput.hidden = searchClose.hidden = !open;
+  }
+  function closeSearch() {
+    if (searchInput.hidden) return;
+    const refocus = search.contains(doc.activeElement);
+    composing = false;
+    searchInput.value = '';
+    setSearchOpen(false);
+    if (refocus) searchButton.focus({ preventScroll: true });
+    filterEntries('');
+  }
+  function updateSearch() {
+    filterEntries(searchInput.value.trim().toLowerCase());
+  }
+  function filterEntries(term: string) {
+    if (term === searchTerm) return;
+    cancelDrag();
+    const previous = searchTerm;
+    const top = scroll.scrollTop;
+    const target = term ? entries.offsetTop : returnScroll;
+    if (!previous) returnScroll = top;
+    searchTerm = term;
+    if (!term) foldedContent = new WeakMap();
+    scroll.classList.toggle('mm-searching', !!term);
+    // A longer literal can only narrow the previous result. Backspace and edits
+    // that change the substring must consider the whole group again.
+    const narrowing = previous && term.includes(previous);
+    const found = term ? (narrowing ? visibleRows : categoryRows).filter(matchesEntry) : categoryRows;
+    if (!narrowing || found.length !== visibleRows.length) showResults(found);
+    if (top !== target) scroll.scrollTop = target;
+  }
+  function matchesEntry(row: Row) {
+    if (promptLabel(row.prompt).toLowerCase().includes(searchTerm)) return true;
+    if (typeof row.prompt.content !== 'string') return false;
+    // Rows belong to one render snapshot. Edits replace them and invalidate folded text.
+    let body = foldedContent.get(row);
+    if (body === undefined) {
+      body = row.prompt.content.toLowerCase();
+      foldedContent.set(row, body);
+    }
+    return body.includes(searchTerm);
+  }
   function renderRows() {
     const state = controller.state;
+    const display = controller.binding?.savingSelection ?? state.snapshot ?? controller.loadedPreview?.();
     const categories = [...new Set(['全部', ...controller.categories()])];
     const tabsKey = JSON.stringify([state.category, categories]);
     if (tabs.dataset.key !== tabsKey) {
@@ -1595,37 +2063,64 @@ export function createManagerView(host: Window, controller: ManagerController, t
       }
       tabs.dataset.key = tabsKey;
     }
-    const rows = controller.rows();
-    if (cardPreset !== state.snapshot?.name) { cardCache.clear(); cardPreset = state.snapshot?.name; }
-    const existingIds = new Set((state.pendingRaw ?? state.snapshot?.raw)?.prompts.map(prompt => prompt.identifier) ?? []);
+    const allRows = controller.rows(true);
+    const changedScope = cardPreset !== display?.name || renderedRows?.category !== state.category;
+    categoryRows = state.category === '全部' ? allRows : allRows.filter(row => row.category === state.category);
+    if (cardPreset !== display?.name) { cardCache.clear(); cardPreset = display?.name; }
+    const sourceRaw=state.pendingRaw ?? display?.raw;
+    const existingIds = new Set(sourceRaw ? definitions(sourceRaw).map(prompt => prompt.identifier) : []);
     for (const id of cardCache.keys()) if (!existingIds.has(id)) cardCache.delete(id);
     const previousFocus = doc.activeElement as HTMLElement | null;
     const focusedCard = previousFocus?.closest<HTMLElement>('.mm-card');
-    const nodes = (items: Row[]) => items.map(item => {
+    for (const item of categoryRows) {
       // Only displayed properties; never serialize full Prompt bodies for UI keys.
       const key = JSON.stringify([item.prompt.name, item.prompt.role, item.prompt.marker, item.prompt.system_prompt,
         item.attached, item.editable, item.copyable, item.detachable, item.deletable, item.toggleable]);
       let cached = cardCache.get(item.prompt.identifier);
       if (!cached || cached.key !== key) {
-        cached = { key, node: card(item) }; cardCache.set(item.prompt.identifier, cached);
-      } else {
-        if (cached.node.dataset.enabled !== String(item.enabled))
-          setCardEnabled(cached.node, cached.node.querySelector<HTMLButtonElement>('.mm-toggle')!, item);
-        if (!cached.node.isConnected) {
-          const blocked = state.busy || fileBusy || !state.snapshot;
-          for (const control of cached.node.querySelectorAll<HTMLButtonElement>('[data-write]'))
-            control.disabled = blocked || control.dataset.permitted === 'false';
-        }
+        const node = card(item);
+        cached = { key, node, usage: node.querySelector<HTMLElement>('.mm-card-usage')! };
+        cardCache.set(item.prompt.identifier, cached);
+      } else if (cached.node.dataset.enabled !== String(item.enabled)) {
+        setCardEnabled(cached.node, cached.node.querySelector<HTMLButtonElement>('.mm-toggle')!, item);
       }
-      return cached.node;
-    });
-    mountCards(attachedList, nodes(rows.filter(row => row.attached)), Boolean(drag?.active));
-    mountCards(detachedList, nodes(rows.filter(row => !row.attached)));
-    unlockedHead.hidden = !detachedList.childElementCount;
-    if (!attachedList.childElementCount)
-      attachedList.append(el('p', 'mm-empty', state.snapshot ? '这个分类中没有已挂接条目' : '读取预设后，提示词条目会显示在这里'));
+    }
+    showResults();
+    usage.update(display?.name ?? '', allRows, id => cardCache.get(id)?.usage);
+    if (changedScope && searchTerm) {
+      returnScroll = 0;
+      scroll.scrollTop = entries.offsetTop;
+    }
     if (previousFocus?.isConnected && doc.activeElement !== previousFocus) previousFocus.focus({ preventScroll: true });
     else if (focusedCard && previousFocus === focusedCard) cardCache.get(focusedCard.dataset.id!)?.node.focus({ preventScroll: true });
+  }
+
+  // Keystrokes only reconcile existing cards. Do not re-read the preset, render editors
+  // or recalculate token usage for a filtered subset of the send order.
+  function showResults(found = searchTerm ? categoryRows.filter(matchesEntry) : categoryRows) {
+    visibleRows = found;
+    const attached: HTMLElement[] = [], detached: HTMLElement[] = [];
+    const blocked = busy() || !controller.state.snapshot?.name;
+    for (const row of visibleRows) {
+      const { node } = cardCache.get(row.prompt.identifier)!;
+      if (!node.isConnected) {
+        for (const control of node.querySelectorAll<HTMLButtonElement>('[data-write]'))
+          control.disabled = blocked || control.dataset.permitted === 'false';
+      }
+      (row.attached ? attached : detached).push(node);
+    }
+    mountCards(attachedList, attached, Boolean(drag?.active));
+    mountCards(detachedList, detached);
+    unlockedHead.hidden = !detached.length;
+    matches.hidden = !searchTerm;
+    const count = !searchTerm ? '' : visibleRows.length ? `找到 ${visibleRows.length} 个条目` : '未找到匹配的条目';
+    if (matches.textContent !== count) {
+      matches.textContent = count;
+      matches.classList.toggle('mm-no-matches', !!searchTerm && !visibleRows.length);
+      if (searchTerm && !visibleRows.length) matches.prepend(createIcon(doc, 'search'));
+    }
+    if (!searchTerm && !attached.length)
+      attachedList.append(el('p', 'mm-empty', cardPreset ? '这个分类中没有已挂接条目' : '读取预设后，提示词条目会显示在这里'));
   }
 
   function mountCards(list: HTMLElement, nodes: HTMLElement[], preserveOrder = false) {
@@ -1642,7 +2137,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
       else if (list.children[index] !== node) list.insertBefore(node, list.children[index] ?? null);
     });
   }
-  function syncRowOrder(rows = controller.rows()) {
+  function syncRowOrder(rows = visibleRows) {
     const focused = doc.activeElement as HTMLElement | null;
     const cards = new Map([...attachedList.querySelectorAll<HTMLElement>('.mm-card')].map(node => [node.dataset.id!, node]));
     rows.filter(row => row.attached).forEach((row, index) => {
@@ -1696,7 +2191,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
     touchId: number | null,
     pointerId: number | null,
   ) {
-    if (controller.state.busy || fileBusy || controller.state.draft || !controller.state.snapshot) return;
+    if (busy() || controller.state.draft || !controller.state.snapshot) return;
     const element = target as Element | null;
     if (!element?.closest || element.closest(INTERACTIVE)) return;
     const source = element.closest<HTMLElement>('.mm-card[data-attached=true]');
@@ -1796,7 +2291,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
     }
     paintDrag(current);
     cancelDrag(false);
-    const rows = controller.rows().filter(row => row.attached);
+    const rows = visibleRows.filter(row => row.attached);
     const index = rows.findIndex(row => row.prompt.identifier === current.id);
     if (index >= 0 && (rows[index + 1]?.prompt.identifier ?? null) === current.before) return;
     reorder(current.id, current.before, current.revision);
@@ -1864,11 +2359,14 @@ export function createManagerView(host: Window, controller: ManagerController, t
   listen(panel, 'keydown', ((event: KeyboardEvent) => {
     // Safari can end composition before emitting its IME keydown (229).
     if (event.isComposing || event.keyCode === 229) return;
+    if (workflowView?.moving && event.key === 'Tab') {
+      event.preventDefault(); event.stopPropagation(); return;
+    }
     if ((toolEditorMotion.closing || toolsClosing || presetDownload.closing) && (event.key === 'Tab' || event.key === 'Escape')) {
       event.preventDefault(); event.stopPropagation(); return;
     }
-    if (editorLayer.dataset.parameterMotion && (event.key === 'Tab' ||
-        (event.key === 'Escape' && editorLayer.dataset.parameterMotion === 'closing'))) {
+    const transition = editorLayer.dataset.parameterMotion || usage.transition;
+    if (transition && (event.key === 'Tab' || (event.key === 'Escape' && transition === 'closing'))) {
       event.preventDefault(); event.stopPropagation(); return;
     }
     if (event.key === 'Escape') {
@@ -1885,7 +2383,7 @@ export function createManagerView(host: Window, controller: ManagerController, t
       target.matches('.mm-card[data-attached=true]')
     ) {
       event.preventDefault();
-      const rows = controller.rows().filter(row => row.attached);
+      const rows = visibleRows.filter(row => row.attached);
       const index = rows.findIndex(row => row.prompt.identifier === target.dataset.id);
       const nextIndex = event.key === 'ArrowUp' ? index - 1 : index + 1;
       if (nextIndex < 0 || nextIndex >= rows.length) return;
@@ -1896,14 +2394,14 @@ export function createManagerView(host: Window, controller: ManagerController, t
       return;
     }
     if (event.key === 'Tab') {
-      const surface = !presetDownload.layer.hidden ? presetDownload.layer : !toolEditorLayer.hidden ? toolEditorLayer :
-        !toolsLayer.hidden ? toolsLayer :
-        !launcherLayer.hidden ? launcherLayer : !confirmLayer.hidden ? confirmLayer : !editorLayer.hidden ? editorLayer : frame;
+      const surface = workflowView?.activeSurface() ?? (!usage.layer.hidden ? usage.layer : !presetDownload.layer.hidden ? presetDownload.layer :
+        !toolEditorLayer.hidden ? toolEditorLayer : !toolsLayer.hidden ? toolsLayer : !launcherLayer.hidden ? launcherLayer :
+        !confirmLayer.hidden ? confirmLayer : !editorLayer.hidden ? editorLayer : frame);
       const focusable = [
         ...surface.querySelectorAll<HTMLElement>(
           'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex="0"]',
         ),
-      ].filter(node => !node.closest('[hidden],[inert]') && node.getClientRects().length);
+      ].filter(node => node.tabIndex >= 0 && !node.closest('[hidden],[inert]') && node.getClientRects().length);
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       if (event.shiftKey && (doc.activeElement === first || !surface.contains(doc.activeElement))) {
@@ -1929,30 +2427,43 @@ export function createManagerView(host: Window, controller: ManagerController, t
   let viewportSize = '';
   function viewport() {
     const visible = host.visualViewport;
-    const width = visible?.width ?? host.innerWidth, height = visible?.height ?? host.innerHeight;
+    const width = visible?.width ?? host.innerWidth, visibleHeight = visible?.height ?? host.innerHeight;
+    const height = editorViewport.height(width, visibleHeight);
     const size = `${width}:${height}`;
     const resized = viewportSize !== size; viewportSize = size;
-    if (resized) { cancelDrag(); parameterPresentation.cancel(); finishDialogMotions(); }
-    if (panel.dataset.presentation !== 'native') {
+    if (resized) { cancelDrag(); parameterPresentation.cancel(); usage.cancelMotion(); finishDialogMotions(); }
+    // The Hub supplies its own safe margins and anchors on viewport changes.
+    // Replacing them with the standalone geometry shifts both fields on focus.
+    const hubPlaced = panel.dataset.presentation === 'hub' && panel.style.getPropertyPriority('width') === 'important';
+    if (panel.dataset.presentation !== 'native' && !hubPlaced) {
       const css = host.getComputedStyle(panel);
       const safe = (side: string) => Math.max(10, Number.parseFloat(css.getPropertyValue(`--mm-safe-${side}`)) || 0);
       const w = Math.max(1, Math.min(600, width - safe('left') - safe('right')));
       const h = Math.max(1, Math.min(780, height - safe('top') - safe('bottom')));
       panel.style.left = `${(visible?.offsetLeft ?? 0) + safe('left') + Math.max(0, width - safe('left') - safe('right') - w) / 2}px`;
-      panel.style.top = `${(visible?.offsetTop ?? 0) + safe('top') + Math.max(0, height - safe('top') - safe('bottom') - h) / 2}px`;
-      panel.style.width = `${w}px`; panel.style.height = `${h}px`;
+      panel.style.width = `${w}px`;
+      const top = (visible?.offsetTop ?? 0) + safe('top') + Math.max(0, height - safe('top') - safe('bottom') - h) / 2;
+      panel.style.top = `${top}px`;
+      panel.style.height = `${h}px`;
     }
-    panel.dataset.compact = String(width <= 600);
-    panel.dataset.short = String(height <= 500);
+    const compact = String(width <= 600), short = String(height <= 500);
+    if (panel.dataset.compact !== compact) panel.dataset.compact = compact;
+    if (panel.dataset.short !== short) panel.dataset.short = short;
+    editorViewport.align();
     if (!panel.hidden && !menu.hidden) positionMenu();
     if (!panel.hidden && !presetChoices.hidden) positionPresetChoices();
     parameterPicker?.position();
     const active = doc.activeElement as HTMLElement | null;
-    if (resized && active && (editorLayer.contains(active) || toolEditorLayer.contains(active)) && active.matches('input,select,textarea'))
+    if (resized && active && !active.closest('[data-writing],.mm-editor-content-page') &&
+      (editorLayer.contains(active) || toolEditorLayer.contains(active) ||
+      workflowView?.activeSurface()?.contains(active)) && active.matches('input,select,textarea'))
       active.scrollIntoView({ block: 'nearest' });
   }
   function setPresentation(mode: 'local' | 'native' | 'hub') {
+    usage.close(false);
+    workflowView?.close(false);
     presetDownload.close(false);
+    about.reset();
     dismissLauncherSettings(false);
     dismissPresetTools(false);
     parameterPresentation.cancel();
@@ -1967,7 +2478,13 @@ export function createManagerView(host: Window, controller: ManagerController, t
   listen(panel, 'miemie:presentation-geometry', viewport);
   if (host.visualViewport) {
     let geometryFrame: number | undefined;
-    const scheduleViewport = () => {
+    const scheduleViewport = (event: Event) => {
+      // Apply the resting frame on the first keyboard resize, before the
+      // launcher can paint a compressed or displaced editor for one frame.
+      if (event.type === 'resize' && editorViewport.awaitingKeyboard) {
+        viewport();
+        return;
+      }
       if (geometryFrame !== undefined) return;
       geometryFrame = host.requestAnimationFrame(() => { geometryFrame = undefined; viewport(); });
     };
@@ -1982,24 +2499,46 @@ export function createManagerView(host: Window, controller: ManagerController, t
     panel.hidden = false;
     panel.inert = false;
     viewport();
+    const previousRows = renderedRows;
     void controller.prepareOpen();
     render();
+    // A rebuilt list already painted the usage card with the current rows.
+    if (renderedRows === previousRows) usage.schedule();
     const first = !editorLayer.hidden ? editorLayer.querySelector<HTMLElement>('input') : presetSelect;
     (first ?? frame).focus();
   }
   async function reloadActual() {
-    await controller.reload();
-    if (controller.state.error) return;
-    if (controller.binding) { await controller.binding.reconcile(); await controller.refresh(); }
+    const task = reloadTask = Symbol();
+    render();
+    try {
+      await controller.reload();
+      if (disposed || task !== reloadTask || controller.state.error || !controller.binding) return;
+      await controller.binding.reconcile();
+      if (!disposed && task === reloadTask) await (controller.refreshAfterBinding?.() ?? controller.refresh());
+    } finally {
+      if (!disposed && task === reloadTask) {
+        reloadTask = undefined;
+        render();
+      }
+    }
   }
   function requestReload() {
-    if (disposed || controller.state.busy || fileBusy) return;
+    if (disposed || busy()) return;
     cancelDrag();
     if (controller.state.dirty) {
       dialog('重新读取实际状态', el('p', 'mm-confirm-copy', '有未保存的内容。重新读取将放弃这些修改并同步酒馆，是否继续？'), '重新读取', reloadActual, true);
     } else void run(reloadActual);
   }
-  function requestBack():boolean {
+  function requestBack(source?: string):boolean {
+    // Hub captures Escape before the input's own keydown handler.
+    if (source === 'escape' && doc.activeElement === searchInput) {
+      if (!composing) searchInput.blur();
+      return true;
+    }
+    if (about.back()) return true;
+    if (dismissPickerIn(panel)) return true;
+    if (!usage.layer.hidden) { usage.close(); return true; }
+    if (workflowView?.close()) return true;
     if (!presetDownload.layer.hidden) { presetDownload.requestBack(); return true; }
     if (!launcherLayer.hidden) { dismissLauncherSettings(); return true; }
     if (!toolsLayer.hidden) { backFromPresetTools(); return true; }
@@ -2018,23 +2557,36 @@ export function createManagerView(host: Window, controller: ManagerController, t
   function requestClose() {
     const closing=closeHandler;
     closePresetChoices();
-    if (disposed || controller.state.busy || fileBusy) return;
+    if (disposed) return;
+    if (busy()) {
+      if (closing) closing(); else close();
+      return;
+    }
     cancelDrag();
     menu.hidden = true;
     moreButton.setAttribute('aria-expanded', 'false');
     if (controller.state.dirty) {
-      dialog('关闭预设管理', el('p', 'mm-confirm-copy', '有未保存的内容，是否关闭？选择“是”将丢弃未保存的修改。'), '是', async () => {
+      dialog('关闭预设管理', el('p', 'mm-confirm-copy', '要丢弃修改并关闭吗？暂时收起会保留本页草稿，切换对话或刷新酒馆后会丢弃。'), '是', async () => {
         if(disposed || closing!==closeHandler)return;
         controller.cancelChanges();
         if (closing) await closing(); else close();
-      }, true, '否');
+      }, true, '否', () => {
+        if (disposed || closing !== closeHandler) return;
+        if (closing) closing(); else close();
+      });
       return;
     }
-    controller.cancelChanges();
+    if (controller.state.conflict || controller.state.draft || controller.state.parametersDraft || controller.state.migrationDraft)
+      controller.cancelChanges();
     if (closeHandler) closeHandler(); else close();
   }
   function close() {
+    usage.close(false);
+    importRequest++; fileBusy=false;
+    controller.cancelOpen?.();
+    workflowView?.close(false);
     presetDownload.close(false);
+    about.reset();
     dismissLauncherSettings(false);
     dismissPresetTools(false);
     migrationView.close();
@@ -2048,8 +2600,27 @@ export function createManagerView(host: Window, controller: ManagerController, t
     moreButton.setAttribute('aria-expanded', 'false');
     if (panel.dataset.presentation === 'local' && returnFocus?.isConnected) returnFocus.focus();
   }
-  cleanup.push(protectNativeControls(host, panel));
   cleanup.push(observeWindowLayer(host, panel));
+  // Hub and native presentation can close the panel without calling view.close().
+  // Observe the final visibility so a cancelled or reversed animation stays open.
+  const MutationObserverCtor = (host as Window & { MutationObserver: typeof MutationObserver }).MutationObserver;
+  const panelVisibility = new MutationObserverCtor(() => {
+    if (panel.hidden) { editorViewport.reset(); usage.close(false); controller.cancelOpen?.(); }
+  });
+  panelVisibility.observe(panel, { attributes: true, attributeFilter: ['hidden'] });
+  cleanup.push(() => panelVisibility.disconnect());
+  // A real chat switch invalidates unsubmitted dialogs, even if both chats use
+  // the same preset. The binding service distinguishes reloads and renames.
+  if (controller.binding) cleanup.push(controller.binding.subscribe(change => {
+    if (change !== 'switch-chat') return;
+    usage.close(false);
+    usage.schedule();
+    confirmClose?.();
+    if (reloadTask) {
+      reloadTask = undefined;
+      render();
+    }
+  }));
   const unsubscribe = controller.subscribe(render);
   viewport();
   render();

@@ -8,7 +8,7 @@ type Point = {left: number; top: number};
 export type NativePresentation = {
   place(panel: HTMLElement): void;
   run(panel: HTMLElement, opening: boolean, returnDock?: Point): Promise<boolean>;
-  cancel(): void; release(): void; follow(): void; dispose(): void;
+  cancel(): void; release(): void; fitViewport(): void; dispose(): void;
 };
 export function createNativeFloatingPresentation(host: Window, orb: HTMLButtonElement, bounds: () => NativeBounds): NativePresentation {
   const doc = host.document, animations = new Set<Animation>(), cleanups = new Set<() => void>();
@@ -20,7 +20,7 @@ export function createNativeFloatingPresentation(host: Window, orb: HTMLButtonEl
     animations.clear();
     for (const cleanup of [...cleanups]) cleanup();
   }
-  function fit(panel: HTMLElement) {
+  function fit(panel: HTMLElement, anchored = true) {
     const b = { ...bounds() };
     const o = orb.getBoundingClientRect(), css = host.getComputedStyle(panel);
     const safe = (side: string) => Math.max(10,parseFloat(css.getPropertyValue(`--mm-safe-${side}`)) || 0);
@@ -32,11 +32,14 @@ export function createNativeFloatingPresentation(host: Window, orb: HTMLButtonEl
     const width = Math.max(1, Math.min(600, b.right + b.size - b.left));
     const height = Math.max(1, Math.min(780, b.bottom + b.size - b.top));
     const sideLeft = o.left + o.width / 2 > (b.left + b.right + b.size) / 2 ? o.left - width - 12 : o.right + 12;
-    const left = Math.max(b.left, Math.min(b.right + b.size - width, sideLeft));
-    const top = Math.max(b.top, Math.min(b.bottom + b.size - height, o.top + o.height / 2 - height / 2));
-    panel.dataset.presentation = 'native';
-    for (const [key, value] of Object.entries({ position:'fixed', left:`${left}px`, top:`${top}px`, right:'auto', bottom:'auto', transform:'none', width:`${width}px`, height:`${height}px`, 'max-height':`${height}px` }))
-      panel.style.setProperty(key, value, key === 'transform' ? '' : 'important');
+    const position = anchored ? null : panel.getBoundingClientRect();
+    const left = Math.max(b.left, Math.min(b.right + b.size - width, position?.left ?? sideLeft));
+    const top = Math.max(b.top, Math.min(b.bottom + b.size - height, position?.top ?? o.top + o.height / 2 - height / 2));
+    if (panel.dataset.presentation !== 'native') panel.dataset.presentation = 'native';
+    for (const [key, value] of Object.entries({ position:'fixed', left:`${left}px`, top:`${top}px`,
+      right:'auto', bottom:'auto', transform:'none', width:`${width}px`, height:`${height}px`,
+      'max-height':`${height}px` }))
+      panel.style.setProperty(key, value, ['transform','top','height'].includes(key) ? '' : 'important');
     // Let the existing view update responsive flags without touching geometry or state.
     panel.dispatchEvent(new Event('miemie:presentation-geometry'));
   }
@@ -54,20 +57,27 @@ export function createNativeFloatingPresentation(host: Window, orb: HTMLButtonEl
   }
   function prepareHeader(panel: HTMLElement, target: HTMLImageElement) {
     const r = panel.getBoundingClientRect(), size = Math.min(148, r.width - 24, r.height - 24);
-    if (size <= 0) return null;
+    const frame = panel.querySelector<HTMLElement>('.mm-frame');
+    if (size <= 0 || !frame) return null;
     const theme = host.getComputedStyle(orb), overlay = doc.createElement('div'), veil = doc.createElement('div'), face = doc.createElement('img');
     overlay.dataset.presetManagerSurfaceSplash = ''; overlay.setAttribute('aria-hidden','true'); overlay.inert = true;
     Object.assign(overlay.style, { position:'absolute', inset:'0', zIndex:'2147483647', pointerEvents:'none', borderRadius:'inherit' });
     veil.dataset.presetManagerSurfaceVeil = '';
     const blur = theme.getPropertyValue('--mm-native-blur-hero').trim() || '14px';
-    Object.assign(veil.style, { position:'absolute', inset:'0', borderRadius:'inherit', background:theme.getPropertyValue('--mm-native-hero-backdrop').trim() || '#211b2eb8', backdropFilter:`blur(${blur})`, webkitBackdropFilter:`blur(${blur})` });
+    // Match the lobby: only soften this window's contents. Keep the tint and
+    // portrait out of the filter and never sample through the moving clip.
+    const previousFilter = frame.style.filter;
+    const blurred = `blur(${blur})`;
+    Object.assign(veil.style, { position:'absolute', inset:'0', borderRadius:'inherit', background:theme.getPropertyValue('--mm-native-hero-backdrop').trim() || '#211b2eb8' });
+    frame.style.filter = blurred;
     face.src = target.currentSrc || target.src; face.alt = ''; face.draggable = false; face.dataset.presetManagerHeaderHero = '';
     Object.assign(face.style, { position:'absolute', left:`${(r.width-size)/2+panel.scrollLeft}px`, top:`${(r.height-size)/2+panel.scrollTop}px`, width:`${size}px`, height:`${size}px`, maxWidth:'none', borderRadius:'50%', transformOrigin:'center', objectFit:'contain', willChange:'transform' });
     overlay.append(veil, face); panel.append(overlay);
     const visibility = target.style.visibility; target.style.visibility = 'hidden';
     let cleaned = false;
     const cleanup = () => {
-      if (cleaned) return; cleaned = true; overlay.remove(); target.style.visibility = visibility; cleanups.delete(cleanup);
+      if (cleaned) return; cleaned = true; overlay.remove(); frame.style.filter = previousFilter;
+      target.style.visibility = visibility; cleanups.delete(cleanup);
     };
     cleanups.add(cleanup);
     return { cleanup, async land() {
@@ -79,12 +89,14 @@ export function createNativeFloatingPresentation(host: Window, orb: HTMLButtonEl
       try { await Promise.all([
         animate(face,[{transform:'none',clipPath:'circle(49%)'},{transform:'none',clipPath:'circle(49%)',offset:.16},{transform:destination,clipPath:'circle(71%)'}],options),
         animate(veil,[{opacity:1},{opacity:1,offset:.16},{opacity:0}],{...options,easing:'ease-in-out'}),
+        animate(frame,[{filter:blurred},{filter:blurred,offset:.16},{filter:previousFilter || 'blur(0px)'}],options),
       ]); } finally { cleanup(); }
     } };
   }
   async function run(panel: HTMLElement, opening: boolean, returnDock?: Point) {
     if (disposed || !orb.isConnected) return false;
-    const epoch = generation; activePanel = panel; fit(panel);
+    const epoch = generation; activePanel = panel;
+    if (opening) fit(panel);
     const header = opening ? panel.querySelector<HTMLImageElement>('[data-tool-icon]') : null;
     const hero = header && typeof panel.animate === 'function' && !reduced() ? prepareHeader(panel,header) : null;
     const r = panel.getBoundingClientRect(), o = orb.getBoundingClientRect();
@@ -121,7 +133,7 @@ export function createNativeFloatingPresentation(host: Window, orb: HTMLButtonEl
   }
   function release() { cancel(); activePanel = null; }
   return Object.freeze({ place(panel) { if (!disposed) { activePanel = panel; fit(panel); } }, run, cancel, release,
-    follow() { if (activePanel && !activePanel.hidden) fit(activePanel); },
+    fitViewport() { if (activePanel && !activePanel.hidden) fit(activePanel, false); },
     dispose() { if (disposed) return; disposed = true; release(); },
   });
 }

@@ -6,7 +6,7 @@ import { isMieMiePreset } from './miemie-preset';
 /** Native preset names, not the live UI aliases (temp_openai, etc.). */
 export const NUMERIC_PARAMETERS = [
   { key: 'openai_max_context', label: '上下文长度 (Token)', min: 512, max: Number.MAX_SAFE_INTEGER, step: 1 },
-  { key: 'openai_max_tokens', label: '最大回复长度 (Token)', min: 1, max: 128000, step: 1 },
+  { key: 'openai_max_tokens', label: '最大回复长度 (Token)', min: 1, max: Number.MAX_SAFE_INTEGER, step: 1 },
   { key: 'n', label: '每次生成多个备选回复', min: 1, max: Number.MAX_SAFE_INTEGER, step: 1 },
   { key: 'temperature', label: '温度', min: 0, max: 2, step: 0.01 },
   { key: 'frequency_penalty', label: '频率惩罚', min: -2, max: 2, step: 0.01 },
@@ -40,7 +40,9 @@ export function patchParameters(raw: RawPreset, patch: ParameterPatch): RawPrese
   for (const [key, value] of Object.entries(patch)) {
     const spec = NUMERIC_PARAMETERS.find(item => item.key === key);
     if (spec) {
-      if (typeof value !== 'number' || !Number.isFinite(value) || value < spec.min || value > spec.max ||
+      // The temperature slider varies by provider. Its display scale is not a preset limit.
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < spec.min ||
+          (spec.key !== 'temperature' && value > spec.max) ||
           (spec.step === 1 && !Number.isSafeInteger(value))) throw Error(`${spec.label}的数值无效。`);
     } else if (key === 'stream_openai' || key === 'show_thoughts') {
       if (typeof value !== 'boolean') throw Error('开关参数无效。');

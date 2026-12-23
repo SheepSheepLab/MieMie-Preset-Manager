@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const ts = require('typescript');
+const buildAbout = require('./about/build.cjs');
 const webpack = require('webpack');
 const { validateReleaseIdentity, createPackage, writePackage } = require('./tools/package-v1.cjs');
 const vm = require('node:vm');
@@ -24,9 +25,13 @@ const pinyinLicense = fs.readFileSync(path.join(root, 'licenses', 'pinyin-pro-MI
 function walk(dir) { return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? (['.git', '.test-build', 'delivery', 'node_modules', 'evidence'].includes(e.name) ? [] : walk(path.join(dir, e.name))) : [path.join(dir, e.name)]); }
 function compileTests() {
   const files = walk(root).filter(f => f.endsWith('.ts') && !f.endsWith('.d.ts'));
+  files.push(path.join(root,'about','page.js'));
   fs.mkdirSync(path.join(root, '.test-build', 'assets'), { recursive: true });
   fs.copyFileSync(path.join(root, 'manifest.json'), path.join(root, '.test-build', 'manifest.json'));
-  fs.copyFileSync(path.join(root, 'assets', 'preset-manager-icon.png'), path.join(root, '.test-build', 'assets', 'preset-manager-icon.png'));
+  for (const icon of ['preset-manager-icon.png', 'story-director-icon.png', 'polisher-icon.png', 'notice-avatar.png']) {
+    fs.copyFileSync(path.join(root, 'assets', icon), path.join(root, '.test-build', 'assets', icon));
+  }
+  fs.cpSync(path.join(root, 'workflow-legacy'), path.join(root, '.test-build', 'workflow-legacy'), { recursive: true });
   for (const file of files) {
     const out = path.join(root, '.test-build', path.relative(root, file).replace(/\.ts$/, '.js'));
     fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -42,7 +47,10 @@ function bundle(entry, filename) {
     output: { path: path.join(root, 'delivery'), filename, iife: true },
     resolve: { extensions: ['.ts', '.js'] },
     module: { rules: [{ test: /\.png$/, type: 'asset/inline' }, { test: /\.ts$/, exclude: /node_modules/, use: { loader: require.resolve('ts-loader'), options: { transpileOnly: true, configFile: path.join(root, 'tsconfig.json'), compilerOptions: { noEmit: false } } } }] },
-    plugins: [new webpack.DefinePlugin({ __MIEMIE_PRESET_DOWNLOAD_ORIGIN__: JSON.stringify(mirrorURL?.origin ?? '') }),
+    plugins: [new webpack.DefinePlugin({
+      'typeof __MIEMIE_ABOUT__': JSON.stringify('object'),
+      __MIEMIE_ABOUT__: JSON.stringify(buildAbout()),
+      __MIEMIE_PRESET_DOWNLOAD_ORIGIN__: JSON.stringify(mirrorURL?.origin ?? '') }),
       new webpack.BannerPlugin({ banner: entry === 'index.ts' ?
       licenseBanner + '\nBundled pinyin-pro license:\n' + pinyinLicense : licenseBanner })],
     optimization: { minimize: false }, performance: { hints: false },

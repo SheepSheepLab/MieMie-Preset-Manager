@@ -77,13 +77,15 @@ test('Ordinary copy and delete preserve unknown fields and all unrelated groups'
   const expected = clone(data); expected.prompts.splice(1, 1); expected.prompt_order.forEach(g => g.order = g.order.filter(e => e.identifier !== 'custom'));
   assert.deepEqual(deleted, expected); assert.deepEqual(data, before);
 });
-test('Malformed raw fails safely before special detach', () => {
-  for (const change of [r => r.prompts[1].marker = 'yes', r => r.prompts.push(clone(r.prompts[1])),
-    r => r.prompt_order[0].order.push({ identifier: 'missing', enabled: true }),
-    r => r.prompt_order[0].order.push(clone(r.prompt_order[0].order[1]))]) {
-    const data = raw({ marker: true }); change(data); const before = clone(data);
-    assert.throws(() => m.detachPrompt(data, 100001, 'custom')); assert.deepEqual(data, before);
+test('only ambiguous targets prevent detach; unrelated dangling entries and opaque values survive', () => {
+  for (const change of [r => r.prompts.push(clone(r.prompts[1])),r => r.prompt_order[0].order.push(clone(r.prompt_order[0].order[1]))]) {
+    const data=raw({marker:true});change(data);const before=clone(data);
+    assert.throws(()=>m.detachPrompt(data,100001,'custom'));assert.deepEqual(data,before);
   }
+  const data=raw({marker:'yes'});data.prompt_order[0].order.push({identifier:'missing',enabled:true});
+  const after=m.detachPrompt(data,100001,'custom');
+  assert.deepEqual(after.prompts,data.prompts);assert.deepEqual(after.prompt_order[0].order,data.prompt_order[0].order.filter(r=>r.identifier!=='custom'));
+  assert.deepEqual(after.prompt_order[1],data.prompt_order[1]);
 });
 for (const operation of ['copyPrompt', 'detach', 'deletePrompt']) test('Dirty/save/reload/conflict remains guarded for ' + operation, async () => {
   let saved = raw(), writes = 0, revision = 1, fail = false;

@@ -166,7 +166,7 @@ async function dragTo(page, id, target) {
     await page.evaluate(() => window.reorderTest.calls[1].release()); await settled(page);
     assert.deepEqual(await order(page), ['d', 'c', 'a', 'b']);
     assert.equal(await page.evaluate(() => window.reorderTest.writes), 1);
-    assert.equal(await page.locator('.mm-footer .mm-hint').textContent(),'全部修改已保存并确认。');
+    assert.equal(await page.locator('.mm-footer .mm-hint').textContent(),'本地管理 · 内容不会上传');
     assert(await page.getByRole('button', { name: '保存修改', exact: true }).isDisabled());
     assert.equal(await page.getByRole('button', { name: '保存修改', exact: true }).evaluate(n => getComputedStyle(n, '::after').display), 'none');
     assert(await page.evaluate(() => window.originalCards.every(n => n.isConnected)));
@@ -197,10 +197,17 @@ async function dragTo(page, id, target) {
     const editor = page.getByRole('dialog', { name: '编辑条目', exact: true });
     const title = editor.getByLabel('标题', { exact: true }); await title.fill('edited locally');
     assert(await save.isEnabled()); assert(await preset.isDisabled());
-    const activeSave = await save.evaluate(n => ({ background: getComputedStyle(n).backgroundColor, opacity: getComputedStyle(n).opacity, color: getComputedStyle(n).color, stroke: getComputedStyle(n.querySelector('svg')).strokeWidth, dot: getComputedStyle(n, '::after').display, dotColor: getComputedStyle(n, '::after').backgroundColor, dotWidth: getComputedStyle(n, '::after').width }));
+    const activeSave = await save.evaluate(n => {
+      const style = getComputedStyle(n), dot = getComputedStyle(n, '::after');
+      const expected = document.createElement('span').style;
+      expected.color = style.getPropertyValue('--mm-success').trim();
+      return { background: style.backgroundColor, opacity: style.opacity, color: style.color,
+        stroke: getComputedStyle(n.querySelector('svg')).strokeWidth, dot: dot.display,
+        dotColor: dot.backgroundColor, expectedDotColor: expected.color, dotWidth: dot.width };
+    });
     assert.equal(activeSave.background, 'rgba(0, 0, 0, 0)'); assert.equal(activeSave.opacity, '1');
     assert.equal(activeSave.color, await reload.evaluate(n => getComputedStyle(n).color)); assert.equal(activeSave.stroke, '1.7px');
-    assert.equal(activeSave.dot, 'block'); assert.equal(activeSave.dotColor, 'rgb(119, 245, 164)'); assert.equal(activeSave.dotWidth, '4px');
+    assert.equal(activeSave.dot, 'block'); assert.equal(activeSave.dotColor, activeSave.expectedDotColor); assert.equal(activeSave.dotWidth, '4px');
     await editor.getByRole('button', { name: '保存', exact: true }).click(); await editor.waitFor({ state: 'hidden' });
     assert.equal(await page.locator('.mm-card[data-id=a] .mm-card-title').textContent(), 'edited locally');
     assert.equal(await page.evaluate(() => window.reorderTest.calls.length), 0);
@@ -219,11 +226,10 @@ async function dragTo(page, id, target) {
     assert.equal(await page.locator('.mm-card[data-id=a] .mm-card-title').textContent(), '✍️写作-a'); assert(await save.isDisabled());
     assert.equal(await save.evaluate(n => getComputedStyle(n, '::after').display), 'none');
     assert.equal(await page.evaluate(() => window.reorderTest.writes), 0);
-    assert.equal(await page.locator('.mm-footer .mm-hint').textContent(),'已重新读取酒馆实际状态，未保存修改已丢弃。');
+    assert.equal(await page.locator('.mm-footer .mm-hint').textContent(),'本地管理 · 内容不会上传');
     await page.locator('.mm-card[data-id=a]').getByRole('switch').click();
     await page.locator('.mm-card[data-id=a]').getByRole('switch').click();
-    assert.match(await page.evaluate(()=>reorderTest.controller.state.notice),/已恢复原状态/);
-    assert.equal(await page.locator('.mm-footer .mm-hint').textContent(),'已恢复原状态，没有未保存修改。');
+    assert.equal(await page.locator('.mm-footer .mm-hint').textContent(),'本地管理 · 内容不会上传');
     assert.equal(await page.locator('.mm-notice').count(),0);
     const revertedListGeometry = await page.locator('.mm-scroll').boundingBox();
     assert.equal(revertedListGeometry.y,cleanListGeometry.y);assert.equal(revertedListGeometry.height,cleanListGeometry.height);

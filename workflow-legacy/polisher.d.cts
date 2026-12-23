@@ -1,0 +1,15 @@
+type Message = Record<string, unknown>;
+export type Scene = { start: number; end: number; text: string };
+type ProtectedText = { text: string; regions: Array<{ start: number; end: number; text: string; name: string }> };
+export const DEFAULT_RULES: string;
+export const WUXIA_EXAMPLE: string;
+export function scenes(text: string): Scene[];
+export function requestMessages(blocks: Scene[], prefs: Record<string, unknown>): Message[];
+export function originalForRequest(messages: Message[], original: string, expected: string): { messages: Message[] };
+export function translated(text: string, blocks: Scene[]): string[];
+export function spliceScenes(source: string, blocks: Scene[], values: string[]): string;
+export function thinkingProfile(config: { model: string }): { label: string; params: Record<string, unknown> } | null;
+export function protectedTagNames(input?: string): string[];
+export function protectText(text: string, tags: string[]): ProtectedText;
+export function unprotectText(text: string, protectedText: ProtectedText): string;
+export function transferProtected(target: string, reference: string, current: string, tags: string[]): string;

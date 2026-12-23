@@ -31,7 +31,15 @@ try {for(const width of [1280,390]){
  await openParameters();let modal=page.getByRole('dialog',{name:'预设参数设置',exact:true});
  assert.equal(await modal.locator('.mm-dialog-head button').count(),0);
  assert(await modal.locator('.mm-dialog-body').evaluate(e=>e.scrollTop===0));
- assert(await modal.locator('.mm-dialog-actions').evaluate(e=>{const [cancel,save]=e.children,c=cancel.getBoundingClientRect(),s=save.getBoundingClientRect(),r=e.getBoundingClientRect();return Math.abs(c.width-s.width)<1&&c.left<s.left&&c.width+s.width>=r.width-48&&c.height>=44&&s.height>=44;}));checks.push(`${width}: opens at top, no header close, equal full-width bottom Cancel/Save`);
+ assert(await modal.locator('.mm-dialog-actions').evaluate(actions=>{
+   const [cancel,save]=actions.children;
+   const left=cancel.getBoundingClientRect(),right=save.getBoundingClientRect();
+   const capsule=actions.closest('.mm-floating-dock').getBoundingClientRect();
+   const dialog=actions.closest('.mm-parameters-dialog').getBoundingClientRect();
+   return Math.abs(left.width-right.width)<1&&left.width>=75.5&&left.right<right.left&&
+     left.height>=38&&right.height>=38&&capsule.width<dialog.width&&capsule.bottom<dialog.bottom&&
+     Math.abs(capsule.left+capsule.width/2-dialog.left-dialog.width/2)<1;
+ }));checks.push(`${width}: opens at top, no header close, equal Cancel/Save in centered floating capsule`);
  assert.equal(await modal.locator('select').count(),0);
  const picker=modal.getByRole('combobox',{name:'推理强度',exact:true});
  await picker.press('ArrowDown');await page.keyboard.press('End');await page.keyboard.press('Enter');
@@ -43,7 +51,8 @@ try {for(const width of [1280,390]){
  const geometry=()=>modal.evaluate(e=>{
   const menu=e.querySelector('.mm-reasoning-options'),field=e.querySelector('[role=combobox]'),body=e.querySelector('.mm-dialog-body'),selected=menu.querySelector('[aria-selected=true]');
   const m=menu.getBoundingClientRect(),f=field.getBoundingClientRect(),b=body.getBoundingClientRect(),r=selected.getBoundingClientRect();
-  return {within:m.top>=b.top+7&&m.bottom<=b.bottom-7,aligned:Math.abs(r.top+r.height/2-f.top-f.height/2)<2,edge:Math.abs(m.top-b.top-8)<2||Math.abs(m.bottom-b.bottom+8)<2,upward:m.top<f.top,height:m.height,visibleCount:[...menu.children].filter(n=>{const o=n.getBoundingClientRect();return o.top>=m.top&&o.bottom<=m.bottom;}).length,visible:r.top>=m.top&&r.bottom<=m.bottom,width:Math.abs(m.width-f.width)<1,overlay:menu.parentElement===e&&!body.contains(menu),scrollHeight:body.scrollHeight,scrollTop:body.scrollTop};
+  const bottom=Math.min(b.bottom,e.querySelector('.mm-floating-dock').getBoundingClientRect().top);
+  return {within:m.top>=b.top+7&&m.bottom<=bottom-7,aligned:Math.abs(r.top+r.height/2-f.top-f.height/2)<2,edge:Math.abs(m.top-b.top-8)<2||Math.abs(m.bottom-bottom+8)<2,upward:m.top<f.top,height:m.height,visibleCount:[...menu.children].filter(n=>{const o=n.getBoundingClientRect();return o.top>=m.top&&o.bottom<=m.bottom;}).length,visible:r.top>=m.top&&r.bottom<=m.bottom,width:Math.abs(m.width-f.width)<1,overlay:menu.parentElement===e&&!body.contains(menu),scrollHeight:body.scrollHeight,scrollTop:body.scrollTop};
  });
  await chooseEffort(modal,'medium');
  const bodyBefore=await modal.locator('.mm-dialog-body').evaluate(e=>({height:e.scrollHeight,top:e.scrollTop}));
@@ -84,7 +93,12 @@ try {for(const width of [1280,390]){
   const toggle=modal.getByRole('switch',{name:label,exact:true});
   assert(await toggle.evaluate(e=>{const wrap=e.closest('.mm-parameter-switch'),title=wrap.querySelector('.mm-parameter-label').getBoundingClientRect(),track=wrap.querySelector('.mm-parameter-switch-track').getBoundingClientRect(),r=wrap.getBoundingClientRect();return title.right<track.left&&Math.abs(track.right-r.right)<1&&r.height>=44;}));
   await toggle.uncheck();await toggle.check();
-  await page.waitForFunction(label=>{const e=[...document.querySelectorAll('.mm-parameter-switch input')].find(n=>n.getAttribute('aria-label')===label);return e.checked&&getComputedStyle(e.nextElementSibling).backgroundColor==='rgb(196, 154, 245)';},label);
+  await page.waitForFunction(label=>{
+   const input=[...document.querySelectorAll('.mm-parameter-switch input')].find(node=>node.getAttribute('aria-label')===label);
+   const track=getComputedStyle(input.nextElementSibling), expected=document.createElement('span').style;
+   expected.color=track.getPropertyValue('--mm-accent').trim();
+   return input.checked&&track.backgroundColor===expected.color;
+  },label);
   assert(await toggle.evaluate(e=>getComputedStyle(e.nextElementSibling,'::after').transitionProperty.includes('transform')));
  }checks.push(`${width}: full-row switches have left labels, right animated tracks and preserve checked state`);
  await page.addStyleTag({content:'input[type=range] {appearance:none;background:transparent;border:0} input[type=range]::-webkit-slider-runnable-track {height:0;background:transparent} input[type=range]::-webkit-slider-thumb {appearance:none;background:none;border:2px solid white}'});
@@ -102,8 +116,8 @@ try {for(const width of [1280,390]){
  await modal.getByLabel('上下文长度 (Token)',{exact:true}).fill('250000');await modal.getByLabel('最大回复长度 (Token)',{exact:true}).fill('30000');await modal.getByLabel('温度',{exact:true}).fill('1.2');await modal.getByLabel('流式传输',{exact:true}).uncheck();await modal.getByLabel('请求思维链',{exact:true}).uncheck();await chooseEffort(modal,'max');
  assert.deepEqual(await get(),before);assert.equal(await page.evaluate(()=>window.__MieMieBindingDemo.controller.state.dirty),true);
  await page.screenshot({path:path.join(out,`parameters-${width}.png`)});
- assert(await modal.evaluate(e=>e.scrollWidth<=e.clientWidth));assert(await modal.getByRole('button',{name:'保存',exact:true}).evaluate(e=>{const r=e.getBoundingClientRect();return r.width>=44&&r.height>=44&&r.bottom<=innerHeight;}));
- await modal.getByRole('button',{name:'保存',exact:true}).click();await modal.waitFor({state:'hidden'});assert.deepEqual(await get(),before);checks.push(`${width}: parameter dialog stages locally, 44px actions and no overflow`);
+ assert(await modal.evaluate(e=>e.scrollWidth<=e.clientWidth));assert(await modal.getByRole('button',{name:'保存',exact:true}).evaluate(e=>{const r=e.getBoundingClientRect();return r.width>=75.5&&r.height>=38&&r.bottom<=innerHeight;}));
+ await modal.getByRole('button',{name:'保存',exact:true}).click();await modal.waitFor({state:'hidden'});assert.deepEqual(await get(),before);checks.push(`${width}: parameter dialog stages locally with reachable capsule actions and no overflow`);
  await page.getByRole('button',{name:'保存修改',exact:true}).click();await ready();const saved=await get();assert.equal(saved.openai_max_tokens,30000);assert.equal(saved.temperature,1.2);assert.equal(saved.stream_openai,false);assert.equal(saved.show_thoughts,false);assert.equal(saved.reasoning_effort,'max');for(const key of ['prompts','prompt_order','future_setting'])assert.deepEqual(saved[key],before[key]);checks.push(`${width}: global Save patches parameters and preserves unrelated trees`);
  await openParameters();await modal.getByLabel('温度',{exact:true}).fill('1.5');await modal.getByRole('button',{name:'保存',exact:true}).click();await page.getByRole('button',{name:'重新读取实际状态',exact:true}).click();await page.getByRole('dialog',{name:'重新读取实际状态',exact:true}).getByRole('button',{name:'重新读取',exact:true}).click();await ready();assert.deepEqual(await get(),saved);checks.push(`${width}: reload discards local parameter changes and reconciles binding`);
  await openParameters();await modal.getByLabel('温度',{exact:true}).fill('1.9');await modal.getByRole('button',{name:'取消',exact:true}).click();await choosePreset(page,'轻量 · 示例预设');await ready();await openParameters();assert.equal(await modal.getByLabel('温度',{exact:true}).inputValue(),'0.8');await modal.getByRole('button',{name:'取消',exact:true}).click();checks.push(`${width}: each preset retains its own parameters`);
@@ -114,9 +128,9 @@ try {for(const width of [1280,390]){
  await openParameters();await page.screenshot({path:path.join(out,`parameters-defaults-${width}.png`)});await modal.getByRole('button',{name:'保存',exact:true}).click();assert.deepEqual(await get(),missing);await page.getByRole('button',{name:'保存修改',exact:true}).click();await ready();const defaults=await get();assert.equal(defaults.openai_max_context,2000000);assert.equal(defaults.openai_max_tokens,30000);assert.equal(defaults.temperature,1);assert.equal(defaults.frequency_penalty,0);assert.equal(defaults.presence_penalty,0);assert.equal(defaults.top_p,0.9);assert.equal(defaults.stream_openai,false);assert.equal(defaults.show_thoughts,false);assert.equal(defaults.reasoning_effort,'auto');assert.deepEqual(defaults.prompts,missing.prompts);assert.deepEqual(defaults.prompt_order,missing.prompt_order);checks.push(`${width}: confirm then global Save persists defaults only for absent fields`);
  await page.locator('.mm-scroll').evaluate(e=>{e.scrollTop=0;});await page.screenshot({path:path.join(out,`parameters-entry-${width}.png`)});await entry.screenshot({path:path.join(out,`parameters-entry-centered-${width}.png`)});
  await page.emulateMedia({reducedMotion:'reduce'});await page.setViewportSize({width,height:420});await openParameters();
- assert(await modal.getByRole('button',{name:'保存',exact:true}).evaluate(e=>{const r=e.getBoundingClientRect();return r.height>=44&&r.bottom<=innerHeight;}));
+ assert(await modal.getByRole('button',{name:'保存',exact:true}).evaluate(e=>{const r=e.getBoundingClientRect();return r.width>=75.5&&r.height>=38&&r.bottom<=innerHeight;}));
  assert(await modal.locator('.mm-parameter-switch-track').first().evaluate(e=>getComputedStyle(e,'::after').transitionDuration==='0s'));assert(await modal.locator('.mm-picker-scroll-shadows').evaluate(e=>getComputedStyle(e,'::after').transitionDuration==='0s'));
- await modal.getByRole('button',{name:'取消',exact:true}).click();checks.push(`${width}: reduced motion honored and full-width bottom actions reachable with shortened viewport`);
+ await modal.getByRole('button',{name:'取消',exact:true}).click();checks.push(`${width}: reduced motion honored and floating capsule actions reachable with shortened viewport`);
  await page.close();
 }assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({realHost:false,checks,pageErrors:errors},null,2)+'\n');console.log(JSON.stringify({passed:checks.length,pageErrors:errors,checks},null,2));
 }finally{await browser.close();}})().catch(error=>{console.error(error);process.exitCode=1;});

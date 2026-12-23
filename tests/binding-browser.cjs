@@ -15,9 +15,70 @@ function pass(label){checks.push(label);}
   const page=await browser.newPage({viewport:{width:1280,height:900}});page.on('pageerror',e=>errors.push(e.message));
   await page.goto(url);await page.locator('.mm-card').first().waitFor();
   const ready=()=>page.waitForFunction(()=>window.__MieMieBindingDemo.binding.state.status==='ready');await ready();
+  await page.evaluate(()=>{
+   const {binding,controller}=window.__MieMieBindingDemo;
+   const reconcile=binding.reconcile.bind(binding), refresh=controller.refresh.bind(controller);
+   const observation=window.__explicitPresetRead={releases:null,refreshes:0};
+   binding.reconcile=async()=>{await new Promise(resolve=>{observation.releases=resolve;});await reconcile();};
+   controller.refresh=(...args)=>{observation.refreshes++;return refresh(...args);};
+   observation.restore=()=>{binding.reconcile=reconcile;controller.refresh=refresh;};
+  });
+  const explicitRead=page.getByRole('button',{name:'重新读取实际状态',exact:true});
+  await explicitRead.click();
+  await page.waitForFunction(()=>typeof window.__explicitPresetRead.releases==='function');
+  assert.equal(await page.locator('.mm-card[data-id="demo-0"]').getByRole('button',{name:'编辑条目',exact:true}).isDisabled(),true);
+  assert.equal(await explicitRead.isDisabled(),true);
+  await page.evaluate(()=>window.__explicitPresetRead.releases());
+  await ready();
+  await page.waitForFunction(()=>!document.querySelector('.mm-card[data-id="demo-0"] [aria-label="编辑条目"]').disabled);
+  assert.equal(await page.evaluate(()=>window.__explicitPresetRead.refreshes),0);
+  await page.evaluate(()=>window.__explicitPresetRead.restore());
+  pass('手动重读等当前聊天协调完成才开放编辑，避免把协调延后给保存');
   const shot=async name=>{const filename='binding-'+name+'.png';await page.screenshot({path:path.join(out,filename)});screenshots.push(filename);};
   const select=page.getByRole('combobox',{name:'当前使用预设',exact:true});
   const indicator=()=>page.locator('.mm-default');
+  // Hold the final binding receipt between the local choice and the ready event.
+  // Only the clock and persistence are synthetic. Use real DOM focus and clicks.
+  const receipt=async phase=>page.evaluate(mode=>{
+    const {binding,controller}=window.__MieMieBindingDemo;
+    const state=controller.state;
+    if(mode==='applied'){
+      const old=Object.getOwnPropertyDescriptor(binding,'savingSelection');
+      const select=controller.select, operation=binding.state.operation, epoch=binding.state.epoch;
+      window.__heldPicker={seen:[],restore(){
+        controller.select=select;
+        if(old)Object.defineProperty(binding,'savingSelection',old);else delete binding.savingSelection;
+        Object.assign(binding.state,{status:'ready',operation,epoch});state.busy=false;
+      }};
+      controller.select=async name=>{window.__heldPicker.seen.push(name);};
+      Object.defineProperty(binding,'savingSelection',{value:state.snapshot,configurable:true});
+      state.busy=true;binding.state.status='reconciling';
+    }else if(mode==='settling')Object.defineProperty(binding,'savingSelection',{value:undefined,configurable:true});
+    else if(mode==='switched')binding.state.epoch++;
+    else if(mode==='ready'){state.busy=false;binding.state.status='ready';}
+    else window.__heldPicker.restore();
+    controller.category(state.category);
+  },phase);
+  const heldOptions=page.getByRole('listbox',{name:'预设选项',exact:true});
+  for (const mode of ['completed','picked','switched']){
+    await receipt('applied');
+    if(mode==='completed')await select.press('ArrowDown');else await select.click();
+    assert(await heldOptions.isVisible());
+    await receipt('settling');
+    assert(await heldOptions.isVisible(),'同聊天的绑定回执不应关闭第二次打开的预设列表');
+    if(mode==='completed'){
+      assert(await heldOptions.evaluate(box=>box.contains(document.activeElement)));
+      await receipt('ready');assert(await heldOptions.isVisible());
+      await page.keyboard.press('Escape');
+    }else{
+      await heldOptions.getByRole('option',{name:'轻量 · 示例预设',exact:true}).click();
+      if(mode==='switched')await receipt('switched');
+      await receipt('ready');await receipt('ready');
+    }
+    assert.deepEqual(await page.evaluate(()=>window.__heldPicker.seen),mode==='picked'?['轻量 · 示例预设']:[]);
+    await receipt('restore');
+  }
+  pass('保存回执不收掉重开的预设列表，保留键盘焦点，接续点击一次且不带往其他聊天');
   await select.click();
   const choices=page.getByRole('listbox',{name:'预设选项',exact:true});
   assert(await choices.isVisible());assert.equal(await select.getAttribute('aria-expanded'),'true');
@@ -72,13 +133,110 @@ function pass(label){checks.push(label);}
   assert.equal(await select.getAttribute('data-value'),'星夜 · 示例预设');pass('原生选择同步当前聊天绑定');await shot('native-reconciled');
   await page.locator('.mm-card[data-id="demo-0"]').getByRole('button',{name:'编辑条目',exact:true}).click();
   await page.getByRole('dialog',{name:'编辑条目',exact:true}).getByLabel('标题',{exact:true}).fill('合成未保存草稿');
+  await page.evaluate(()=>window.__MieMieBindingDemo.chat('two'));await ready();
+  await page.getByRole('dialog',{name:'编辑条目',exact:true}).waitFor({state:'hidden'});
+  assert(await page.evaluate(()=>!__MieMieBindingDemo.controller.state.dirty&&!__MieMieBindingDemo.controller.state.draft));
+  assert(!await page.getByText('合成未保存草稿',{exact:true}).count());pass('未保存条目在切到另一段聊天时关闭，草稿未写入');
+  await page.locator('.mm-card[data-id="demo-0"]').getByRole('button',{name:'编辑条目',exact:true}).click();
+  await page.getByRole('dialog',{name:'编辑条目',exact:true}).getByLabel('标题',{exact:true}).fill('同一聊天保留');
   await page.evaluate(()=>window.__MieMieBindingDemo.chat('two'));
   await page.waitForFunction(()=>window.__MieMieBindingDemo.binding.state.status==='paused-dirty');
-  assert((await page.locator('.mm-footer .mm-hint').innerText()).includes('处理后'));pass('Dirty 原会话保留与 footer 提示');await shot('dirty-editor');
+  assert((await page.locator('.mm-scroll-footnote').innerText()).includes('草稿已保留'));pass('Dirty 原会话保留与 footer 提示');await shot('dirty-editor');
   await page.getByRole('dialog',{name:'编辑条目',exact:true}).getByRole('button',{name:'保存',exact:true}).click();
   assert.equal(await page.evaluate(()=>__MieMieBindingDemo.binding.state.status),'paused-dirty');await shot('dirty-paused');
+  for(const size of [{width:320,height:640},{width:390,height:844},{width:1280,height:900}]){
+   await page.setViewportSize(size);
+   // The movable launcher intentionally stays on top, even above a dialog.
+   const orb=page.locator('[data-miemie-preset-manager-standalone]');
+   // Wait for the resize event to place the existing orb before aiming a real pointer at it.
+   await orb.hover({trial:true});
+   const pos=await orb.boundingBox();
+   assert(pos && pos.x>=0 && pos.y>=0 && pos.x+pos.width<=size.width && pos.y+pos.height<=size.height,JSON.stringify({size,pos}));
+   if(pos){
+    await page.mouse.move(pos.x+pos.width/2,pos.y+pos.height/2);await page.mouse.down();
+    await page.mouse.move(size.width-36,55,{steps:10});await page.mouse.up();
+    assert((await orb.boundingBox()).y+pos.height<150);
+   }
+   await page.getByRole('button',{name:'关闭预设管理',exact:true}).click();
+   const leave=page.getByRole('dialog',{name:'关闭预设管理',exact:true});
+   await leave.getByRole('button',{name:'暂时收起',exact:true}).waitFor();
+   await shot('leave-'+size.width);
+   const layout=await leave.evaluate(box=>{
+    const dock=box.querySelector('.mm-floating-dock'),d=dock.getBoundingClientRect(),frame=box.getBoundingClientRect();
+    return {inside:d.left>=frame.left&&d.right<=frame.right,center:Math.abs(d.left+d.right-frame.left-frame.right)/2,
+     actions:[...dock.querySelectorAll('button')].map(b=>{
+      const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+      const face=getComputedStyle(b,'::before');
+      return {text:b.innerText,hit:b.contains(hit),w:r.width,h:r.height,inside:r.left>=d.left+2&&r.right<=d.right-2&&r.top+parseFloat(face.top)>=d.top+2&&r.bottom-parseFloat(face.bottom)<=d.bottom-2};
+     })};
+   });
+   assert(layout.inside&&layout.center<=1,JSON.stringify(layout));
+   assert.deepEqual(layout.actions.map(a=>a.text),['否','暂时收起','是']);
+   for(const a of layout.actions)assert(a.hit&&a.w>=75.9&&a.h>=43.9&&a.inside,JSON.stringify(layout));
+   await leave.getByRole('button',{name:'否',exact:true}).click();
+   assert(await page.evaluate(()=>window.__MieMieBindingDemo.controller.state.dirty));
+   pass('暂时收起与原有关闭入口均可触达 '+size.width);
+  }
   await page.getByRole('button',{name:'重新读取实际状态',exact:true}).click();
   await page.getByRole('dialog',{name:'重新读取实际状态',exact:true}).getByRole('button',{name:'重新读取',exact:true}).click();await ready();pass('Dirty 重读确认后只协调最新聊天');
+  // An external chat switch may arrive while an old, unsubmitted dialog owns the focus.
+  for(const title of ['关闭预设管理','重新读取实际状态']){
+   await page.locator('.mm-card[data-id="demo-0"]').getByRole('button',{name:'编辑条目',exact:true}).click();
+   const edit=page.getByRole('dialog',{name:'编辑条目',exact:true});
+   await edit.getByLabel('标题',{exact:true}).fill('过期的确认框');
+   await edit.getByRole('button',{name:'保存',exact:true}).click();
+   await page.getByRole('button',{name:title,exact:true}).click();
+   const prompt=page.getByRole('dialog',{name:title,exact:true});
+   await prompt.waitFor();
+   await page.evaluate(()=>__MieMieBindingDemo.chat('two'));
+   await page.waitForFunction(()=>__MieMieBindingDemo.binding.state.status==='paused-dirty');
+   assert(await prompt.isVisible());
+   await page.evaluate(()=>__MieMieBindingDemo.chat('one'));await ready();
+   assert(!await prompt.isVisible(),'真实切聊应移除上一个对话的确认框 '+title);
+   assert(await page.evaluate(()=>!__MieMieBindingDemo.controller.state.dirty));
+   await select.click();assert.equal(await select.getAttribute('aria-expanded'),'true');await select.press('Escape');
+   await page.evaluate(()=>__MieMieBindingDemo.chat('two'));await ready();
+   assert(!await page.getByText('过期的确认框',{exact:true}).count());
+   pass('切聊不残留旧确认框 '+title);
+  }
+  await page.evaluate(()=>{
+    const {binding}=window.__MieMieBindingDemo;
+    const state=window.__lateRead={release:null,calls:0};
+    const previous=binding.adapter.readForReload,reconcile=binding.reconcile;
+    binding.adapter.readForReload=scope=>new Promise((resolve,reject)=>{
+      state.release=()=>{state.aborted=scope.signal.aborted;reject(new Error('旧聊天的读取错误'));};
+    });
+    binding.reconcile=(...args)=>{state.calls++;return reconcile(...args);};
+    state.restore=()=>{binding.adapter.readForReload=previous;binding.reconcile=reconcile;};
+  });
+  await explicitRead.click();
+  await page.waitForFunction(()=>typeof window.__lateRead.release==='function');
+  assert(await explicitRead.isDisabled());
+  await page.evaluate(()=>__MieMieBindingDemo.chat('one'));await ready();
+  assert(!await explicitRead.isDisabled(),'旧聊天的重读仍然锁住新聊天');
+  await select.click();assert.equal(await select.getAttribute('aria-expanded'),'true');
+  // After CHAT_LOADED ST may still move focus to its composer on the next tick.
+  await page.evaluate(()=>{
+    const composer=document.createElement('textarea');composer.id='send_textarea';
+    composer.style='position:fixed;left:0;bottom:0;height:28px;width:60px;z-index:2147483647;';
+    document.body.append(composer);composer.click();composer.focus();
+  });
+  assert.equal(await select.getAttribute('aria-expanded'),'true','原生迟到的自动聚焦收起了玩家刚打开的预设列表');
+  assert(await select.evaluate(e=>document.activeElement===e));
+  await page.keyboard.press('Escape');assert.equal(await select.getAttribute('aria-expanded'),'false');assert(await select.isVisible());
+  await select.click();await page.locator('#send_textarea').click();
+  assert.equal(await select.getAttribute('aria-expanded'),'false');
+  assert(await page.locator('#send_textarea').evaluate(e=>document.activeElement===e));
+  await page.locator('#send_textarea').evaluate(e=>e.remove());
+  pass('切聊天后迟到的原生输入框聚焦不关列表，玩家主动点输入框仍然可以');
+  await page.evaluate(()=>window.__lateRead.release());
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.deepEqual(await page.evaluate(()=>{
+    const {aborted,calls,restore}=window.__lateRead;restore();
+    return {aborted,calls,error:window.__MieMieBindingDemo.controller.state.error};
+  }),{aborted:true,calls:0,error:''});
+  await page.evaluate(()=>__MieMieBindingDemo.chat('two'));await ready();
+  pass('重读中真实换聊立即释放界面，旧任务不能再次重读或写回错误');
   for(const size of [{width:600,height:840},{width:390,height:844},{width:320,height:640},{width:600,height:360}]){
    await page.setViewportSize(size);await page.waitForTimeout(60);
    const layout=await page.evaluate(()=>{const panel=document.querySelector('.miemie-pm'),toolbar=document.querySelector('.mm-toolbar');
@@ -133,9 +291,19 @@ function pass(label){checks.push(label);}
     await pinnedHub.honeycomb();
   });
   await page.locator('.miemie-pm').waitFor({state:'visible'});
+  await select.click();
+  assert.equal(await select.getAttribute('aria-expanded'),'true');
+  // Hub captures Escape on the document and calls the registered Back action.
+  await page.evaluate(()=>window.__MieMieBindingDemo.view.requestBack());
+  await page.waitForFunction(()=>document.querySelector('.mm-preset-picker')?.getAttribute('aria-expanded')==='false');
+  await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{}))));
+  assert(await page.locator('.miemie-pm').isVisible(),'Hub 返回只收起选择器，不应退出整个管理器');
+  assert.equal(await page.evaluate(()=>pinnedHub.counts().closeCount),0);
+  assert(await select.evaluate(e=>document.activeElement===e));
+  pass('Hub 分发返回键时优先关闭选单，焦点回到原控件');
   await page.locator('.mm-card[data-id="demo-0"]').getByRole('button',{name:'编辑条目',exact:true}).click();
   await page.getByRole('dialog',{name:'编辑条目',exact:true}).getByLabel('标题',{exact:true}).fill('Hub 合成草稿');
-  await page.evaluate(()=>__MieMieBindingDemo.chat('two'));
+  await page.evaluate(()=>__MieMieBindingDemo.chat('one'));
   await page.waitForFunction(()=>__MieMieBindingDemo.binding.state.status==='paused-dirty');
   await page.evaluate(()=>pinnedHub.surface.close('panel:miemie.preset-manager'));
   await page.evaluate(()=>pinnedHub.honeycomb());
@@ -149,8 +317,19 @@ function pass(label){checks.push(label);}
   assert.deepEqual(await page.evaluate(()=>pinnedHub.counts()),{factoryCount:1,attachCount:1,closeCount:0,paused:true});
   assert.equal(await page.getByRole('dialog',{name:'编辑条目',exact:true}).getByLabel('标题',{exact:true}).inputValue(),'Hub 合成草稿');pass('Hub dispose/ready/repeated-ready: binding and draft survive, one instance');
   await page.getByRole('dialog',{name:'编辑条目',exact:true}).getByRole('button',{name:'取消',exact:true}).click();await ready();
+  await page.evaluate(()=>{
+    const {controller,view}=__MieMieBindingDemo;
+    const cancel=controller.cancelOpen;
+    window.closedPanelStates=[];
+    controller.cancelOpen=()=>{closedPanelStates.push(view.panel.hidden);cancel();};
+    view.panel.hidden=true;
+    view.panel.hidden=false;
+  });
+  assert.deepEqual(await page.evaluate(()=>closedPanelStates),[]);
   await page.getByRole('button',{name:'关闭预设管理',exact:true}).click();
   await page.waitForFunction(()=>pinnedHub.surface.state==='menu');assert.equal(await page.evaluate(()=>pinnedHub.counts().closeCount),1);assert.equal(await page.evaluate(()=>pinnedHub.counts().paused),false);pass('Hub UI closes through closePanel and restores Launcher');
+  assert.deepEqual(await page.evaluate(()=>closedPanelStates),[true]);
+  pass('Only the completed Hub close tells the controller the manager is closed');
   await page.evaluate(()=>__MieMieBindingDemo.chat('one'));await ready();assert.equal(await page.evaluate(()=>__MieMieBindingDemo.binding.state.chat.filename),'one');
   await page.evaluate(async()=>{await pinnedHub.dispose();delete window.__MieMieHub;dispatchEvent(new CustomEvent('miemie:hub-disposed',{detail:pinnedHub.hub}));await __MieMieBindingDemo.source.settled();});
   assert.equal(await page.locator('.miemie-pm').count(),1);assert.equal(await page.locator('[data-miemie-preset-manager-standalone]').count(),1);pass('Standalone 单面板与正式 PNG');

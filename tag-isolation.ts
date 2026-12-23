@@ -44,8 +44,12 @@ function recognizesPresetFormat(tags: readonly Tag[]): boolean {
   return false;
 }
 
-export function scanPresetTags(text: string, custom: readonly string[] = []) {
+export type IsolationSelection = { names: readonly string[]; disabled: ReadonlySet<string> };
+
+export function scanPresetTags(text: string, selection: readonly string[] | IsolationSelection = []) {
   const tags: Tag[] = [];
+  const custom = 'names' in selection ? selection.names : selection;
+  const disabled = 'names' in selection ? selection.disabled : undefined;
   const customSet = new Set(custom.map(name => name.toLowerCase()));
   const addTag = (source: string, slash: string, rawName: string, start: number, opaque: boolean) => {
     const name = rawName.toLowerCase();
@@ -61,7 +65,9 @@ export function scanPresetTags(text: string, custom: readonly string[] = []) {
   }
   // Recognize the format from the reply so older replies still work after a preset switch.
   const presetFormat = recognizesPresetFormat(tags);
-  const isProtected = (name: string) => customSet.has(name) || (presetFormat && builtIn.has(name));
+  // Disabled names still identify the reply and its planning boundaries. They
+  // must not be re-enabled by auto-detection or a duplicate custom name.
+  const isProtected = (name: string) => !disabled?.has(name) && (customSet.has(name) || (presetFormat && builtIn.has(name)));
   const applicable = tags.filter(tag => isProtected(tag.name) || planning.has(tag.name));
 
   const planningEnds = new Map<Tag, Tag>();

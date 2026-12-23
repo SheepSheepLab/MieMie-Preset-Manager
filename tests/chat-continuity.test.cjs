@@ -9,9 +9,9 @@ const { createController } = require('../.test-build/controller.js');
 const core = require('../.test-build/preset-binding.js');
 const turn = () => new Promise(resolve => setImmediate(resolve));
 async function until(fn) { for(let i=0;i<1000;i++){ if(fn())return; await turn(); } throw Error('Fixture did not settle'); }
-async function setup(t,version,preconfigure) {
+async function setup(t,version,preconfigure,options) {
   const f = await bindingNativeHost(version); preconfigure?.(f);
-  const adapter = await createSTAdapter(f.host), host = createBindingHost(f.host);
+  const adapter = await createSTAdapter(f.host), host = createBindingHost(f.host,undefined,options);
   let controller; const binding = createPresetBinding(adapter,host,()=>controller?.state??{dirty:false,busy:false});
   controller=createController(binding.adapter,binding); const off=controller.subscribe(()=>binding.workChanged());
   t.after(()=>{off();binding.dispose();controller.dispose();f.cleanup();});
@@ -70,15 +70,16 @@ for(const version of ['1.18.0','1.19.0']) {
   await f.changeChat('single','orphan');await f.settle();assert.equal(f.binding.state.status,'error');assert.deepEqual(f.files.get('single:orphan'),saved);
   await assert.rejects(f.generate());assert.equal(f.controls.sent.length,0);
  });
- test(`N-02 ${version}: repeated native completions share outstanding application's absolute deadline`,async t=>{
-  const f=await setup(t,version);const original=f.host.setTimeout;const originalNow=Date.now;
-  let now=originalNow(),timers=[];Date.now=()=>now;t.after(()=>{Date.now=originalNow});
-  f.host.setTimeout=(fn,ms)=>{if(ms>100&&ms<=20000){timers.push({fn,ms});return 123456;}return original(fn,ms)};
-  await f.events.emit('before',{presetName:'A'});await until(()=>timers.length===1);
-  now+=1000;for(let i=0;i<6;i++){await f.events.emit('before',{presetName:'B'});await f.events.emit('changed',{apiId:'openai',name:'B'});}
-  now+=19000;timers[0].fn();await until(()=>f.binding.state.status==='error');
-  assert.equal(timers.length,1,'expired operation must not create a fresh 20s deadline');assert.match(f.binding.state.error,/持续应用|连续变化/);
-  await f.events.emit('changed',{apiId:'openai',name:'A'});await f.settle();assert.equal(f.binding.state.status,'ready');
+ if(version!=='1.18.0')test(`N-02 ${version}: slow native applications wait for the matching completion without expiring`,async t=>{
+  const f=await setup(t,version);
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  await f.events.emit('before',{presetName:'A'});
+  const waiting=f.hostAdapter.waitNativeIdle();let done=false;waiting.then(()=>{done=true;});
+  for(let i=0;i<12;i++){await f.events.emit('before',{presetName:'B'});await f.events.emit('changed',{apiId:'openai',name:'B'});}
+  t.mock.timers.tick(90000);await turn();
+  assert.equal(done,false);assert.equal(f.hostAdapter.nativeBusy(),true);
+  await f.events.emit('changed',{apiId:'openai',name:'A'});await waiting;await f.settle();
+  assert.equal(f.binding.state.status,'ready');
  });
 }
 
@@ -89,3 +90,25 @@ for(const version of ['1.18.0','1.19.0'])test(`No-chat ${version}: retained prev
  await f.changeChat('none');await f.settle();assert.equal(f.binding.state.status,'ready');assert.equal(f.live.preset_settings_openai,'A');
  assert.deepEqual([...f.files],before);await f.manual('B');await f.settle();assert.equal(f.binding.state.defaultName,'B');
 });
+
+for(const version of ['1.14.0','1.15.0','1.16.0','1.17.0','1.18.0']){
+ for(const action of ['complete','cancel','switch','unload']){
+  test(`legacy version branch ${version} on pinned 1.18 event contract / ${action}`,async t=>{
+   let entry,closed=0;
+   const f=await setup(t,'1.18.0',x=>{x.host.TavernHelper.getTavernVersion=()=>version;},{showPendingSendCancel(cancel){entry=cancel;return ()=>{closed++;};}});
+   t.mock.timers.enable({apis:['setTimeout']});
+   await f.events.emit('before',{presetName:'A'});
+   let result='waiting';
+   const send=f.generate().then(()=>result='sent',()=>result='canceled');
+   await until(()=>entry);
+   t.mock.timers.tick(26000);await turn();assert.equal(result,'waiting');assert.equal(f.controls.sent.length,0);
+   if(action==='cancel')entry();
+   if(action==='switch')await f.changeChat('single','two');
+   if(action==='unload')f.binding.dispose();
+   if(action!=='complete'){await until(()=>result!=='waiting');assert.equal(result,'canceled');}
+   await f.events.emit('changed',{apiId:'openai',name:'A'});await send;await turn();
+   assert.equal(result,action==='complete'?'sent':'canceled');assert.equal(f.controls.sent.length,action==='complete'?1:0);
+   assert.equal(closed,1);
+  });
+ }
+}

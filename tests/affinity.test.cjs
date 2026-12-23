@@ -115,7 +115,7 @@ test('Affinity and Unicode compose in one native request, before display and wit
   const received = await host.fetch('/api/backends/chat-completions/generate', { method: 'POST', body: JSON.stringify(request) });
   assert.match((await received.json()).choices[0].message.content, /阿岚 💞好感: 14/);
   assert.match(c.chat[0].mes, /阿岚 💞好感: 10/);
-  assert.deepEqual([...writes.values()].map(JSON.parse), [{ '测试预设': { input: 'unicode', reply: 'encoded', affinity: true, tagIsolation: true } }]);
+  assert.deepEqual([...writes.values()].map(JSON.parse), [{ '测试预设': { input: 'unicode', reply: 'encoded', affinity: true, tagIsolation: false } }]);
   tools.dispose();
 });
 
@@ -221,4 +221,38 @@ test('Native re-roll keeps the previous floor even if the host changes the targe
   await reroll('regenerate', () => { c.chat.pop(); });
   await reroll('regenerate', () => {}); // The last entry is already a user message.
   tools.dispose();
+});
+
+test('a long character name cannot erase other members or roll back to an older roster', () => {
+  const common = '风' + '🦋'.repeat(90);
+  const first = common + '甲', second = common + '乙';
+  const prior = [roster([['同伴',1,2]]), roster([[first,12,18],[second,6,7],['同伴',33,34]])];
+  const exchange = prepareAffinity(template(), prior, undefined, assert.fail);
+  const output = exchange.finish(response([first + '｜好感+2｜信任+3', '同伴｜好感+1｜信任+0']));
+  assert.ok(output.includes(first + ' 💞好感: 14｜🤝信任: 21'));
+  assert.ok(output.includes(second + ' 💞好感: 6｜🤝信任: 7'));
+  assert.ok(output.includes('同伴 💞好感: 34｜🤝信任: 34'));
+  assert.equal((output.match(/💞好感:/g) || []).length, 3);
+  const next=prepareAffinity(template(), [...prior,{mes:output}], undefined, assert.fail);
+  assert.ok(next.finish(response(['无'])).includes(first + ' 💞好感: 14｜🤝信任: 21'));
+});
+
+test('directed affinity keeps the full labels on both sides while rejecting duplicates and syntax markers', () => {
+  const a='角色甲'.repeat(30), b='角色乙'.repeat(30);
+  const list='【本回合变动】\n角色名→角色名｜好感±｜信任±｜关系=？\n***\n角色名 💞好感: 数值｜🤝信任: 数值｜🔗关系: 关系\n';
+  const prompt=[{role:'system',content:'<affinity_format>\n<affinity>\n[同伴]\n'+list+'[/同伴]\n</affinity>\n</affinity_format>'}];
+  const change=name=>name+'｜好感+2｜信任+1｜关系=队友';
+  const block=rows=>response(['[同伴]', ...rows, '[/同伴]']);
+  const pair=a+'→'+b;
+  const result=prepareAffinity(prompt,[],undefined,assert.fail).finish(block([change(pair),change(b+'→'+a)]));
+  assert.ok(result.includes(pair+' 💞好感: 2｜🤝信任: 1'));
+  assert.ok(result.includes(b+'→'+a+' 💞好感: 2｜🤝信任: 1'));
+  for(const invalid of [[pair,pair],[a+'→'+a],[a+'[冒名]→'+b],[a+'→'+b+'→丙']]){
+    let warnings=0;
+    const current=prepareAffinity(prompt,[{mes:result}],undefined,()=>warnings++);
+    const kept=current.finish(block(invalid.map(change)));
+    assert.ok(kept.includes(pair+' 💞好感: 2｜🤝信任: 1'));
+    assert.ok(kept.includes('<npc_log>记录</npc_log>'));
+    assert.ok(warnings>0);
+  }
 });

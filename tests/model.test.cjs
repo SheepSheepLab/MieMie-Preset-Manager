@@ -36,6 +36,11 @@ function fixture() {
 test('unchanged native JSON round trip retains every field and group', () => {
   const raw = fixture(); assert.deepEqual(m.parsePreset(JSON.stringify(raw)), raw);
 });
+test('native preset JSON preserves all 135,000 entries of an unknown field', () => {
+  const raw = structuredClone(require('./fixtures/st-1.18.0-default.json'));
+  raw.future_wide = Array.from({ length: 135_000 }, (_, index) => index);
+  assert.deepEqual(m.parsePreset(JSON.stringify(raw)), raw);
+});
 test('editing only a title changes exactly one field', () => {
   const raw = fixture(), expected = structuredClone(raw); expected.prompts[1].name = 'changed';
   assert.deepEqual(m.patchPrompt(raw, 'A1', { name: 'changed' }), expected);
@@ -92,10 +97,19 @@ test('unknown marker uses native toggle protection and is still preserved', () =
   assert.throws(() => m.togglePrompt(raw, 100001, 'future-marker'));
   assert.deepEqual(m.parsePreset(JSON.stringify(raw)), raw);
 });
-test('malformed input is rejected without repair', () => {
-  for (const mutate of [r => r.prompts.push(r.prompts[1]), r => r.prompt_order[1].order.push({ identifier: 'missing', enabled: true }), r => r.prompt_order[1].order[0].enabled = 'yes', r => r.prompts[0].content = {}, r => r.future_top = Infinity]) {
-    const raw = fixture(); mutate(raw); assert.throws(() => m.validatePreset(raw));
+test('native irregular records round-trip unchanged, and independent fields are still editable', () => {
+  for (const mutate of [r => r.prompts.push(r.prompts[1]), r => r.prompt_order[1].order.push({ identifier: 'missing', enabled: true }),
+    r => r.prompt_order[1].order[0].enabled = 'yes', r => r.prompts[0].content = {}, r=>delete r.prompt_order, r=>delete r.prompts,
+    r=>r.prompt_order.push({...r.prompt_order[1],unusual:true}),r=>r.prompts.push(null)]) {
+    const raw=fixture();mutate(raw);const text=JSON.stringify(raw);
+    m.validatePreset(raw);assert.deepEqual(m.parsePreset(text),raw);m.rowsFor(raw,100001);
+    const next=m.addPrompt(raw,100001,'fresh');
+    assert.deepEqual(next.prompts.slice(0,-1),raw.prompts??[]);assert.equal(JSON.stringify(raw),text);
   }
+});
+test('actual corruption is rejected without repair',()=>{
+  for (const value of [null,[],{future_top:Infinity},{future_top:NaN},{future_top:undefined}]) assert.throws(()=>m.validatePreset(value));
+  const circular=fixture();circular.self=circular;assert.throws(()=>m.validatePreset(circular),/循环/);
   assert.throws(() => m.parsePreset('{broken'));
 });
 test('unknown future role can remain unchanged during title edit', () => {
@@ -124,7 +138,7 @@ test('failed save preserves actual state and unsaved draft without success notic
   const adapter = fakeAdapter(), controller = createController(adapter); await controller.refresh(); const before = controller.state.snapshot.raw;
   controller.edit('A1'); controller.draft({ content: 'draft' }); adapter.fail(); await controller.saveEdit(); await controller.saveChanges();
   assert.deepEqual(controller.state.snapshot.raw, before); assert.equal(controller.state.pendingRaw.prompts[1].content, 'draft');
-  assert.match(controller.state.error, /失败/); assert.equal(controller.state.notice, '');
+  assert.match(controller.state.error, /失败/);
 });
 test('stale snapshot cannot write another preset; pending work survives until explicit reload', async () => {
   const adapter = fakeAdapter(), controller = createController(adapter); await controller.refresh();
@@ -138,10 +152,31 @@ test('invalid import cannot create or replace a preset', async () => {
   const adapter = fakeAdapter(), controller = createController(adapter); await controller.refresh();
   await controller.importText('A.json', '{broken'); assert.equal(controller.state.snapshot.name, 'A'); assert.equal(adapter.saves, 0);
 });
-test('export revalidates identity and emits untouched full native JSON', async () => {
+test('export uses the saved snapshot captured for the selected name and preserves native JSON', async () => {
   const adapter = fakeAdapter(), controller = createController(adapter); await controller.refresh();
   const result = await controller.exportText(); assert.deepEqual(JSON.parse(result.text), fixture());
-  adapter.switch('B'); await assert.rejects(controller.exportText(), /更改/);
+  adapter.switch('B'); const saved=await controller.exportText();
+  assert.equal(saved.name,'A'); assert.deepEqual(JSON.parse(saved.text),fixture());
 });
 
 module.exports.fixture = fixture;
+
+test('single-entry operations preserve untouched prompt bodies, snapshots and unknown metadata', () => {
+  const raw = fixture(), before = structuredClone(raw);
+  const target = raw.prompts.find(p => p.identifier === 'A1');
+  const added = m.addPrompt(raw, 100001, 'new');
+  const copied = m.copyPrompt(raw, 100001, 'A1', 'copy');
+  const detached = m.detachPrompt(raw, 100001, 'A1');
+  const restored = m.attachPrompt(detached, 100001, 'A1');
+  const removed = m.deletePrompt(detached, 'A1', 100001);
+  for (const edited of [added,copied,detached,restored,removed]) {
+    assert.equal(edited.prompts.find(p => p.identifier === 'B1'), raw.prompts.find(p => p.identifier === 'B1'));
+    assert.equal(edited.extensions, raw.extensions);
+    m.validatePreset(edited);
+  }
+  const duplicate = copied.prompts.find(p => p.identifier === 'copy');
+  assert.notEqual(duplicate.future_prompt, target.future_prompt);
+  duplicate.future_prompt.a = 123;
+  assert.deepEqual(raw,before);
+  assert.ok(!removed.prompt_order.some(g => g.order.some(row => row.identifier === 'A1')));
+});

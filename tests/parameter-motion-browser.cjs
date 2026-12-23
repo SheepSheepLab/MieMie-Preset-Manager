@@ -86,12 +86,41 @@ async function launchPage(browser, width) {
       checks.push(`${width}: Save retracts only after staging succeeds; native raw unchanged until global Save`);
       await page.evaluate(()=>window.__MieMieBindingDemo.controller.cancelChanges());
 
+      // The standalone preview has no native provider widgets. Reproduce the
+      // actual ST range first, then switch providers without closing the draft.
+      await page.evaluate(() => {
+        const native=document.createElement('input');
+        native.type='range';native.id='temp_openai';native.hidden=true;
+        native.min='0';native.max='2';native.step='0.01';document.body.append(native);
+      });
       await entry.click();await freeze(page,'opening',180);await finish(page);
       await modal.getByLabel('温度',{exact:true}).fill('3');await modal.getByRole('button',{name:'保存',exact:true}).click();
       assert(await modal.isVisible());assert.equal(await page.locator('[data-parameter-motion]').count(),0);
       assert(await page.evaluate(()=>!!window.__MieMieBindingDemo.controller.state.parametersDraft));
       await modal.getByLabel('温度',{exact:true}).fill('0.8');await modal.getByRole('button',{name:'取消',exact:true}).click();await freeze(page,'closing',140);await finish(page);
       checks.push(`${width}: invalid input stays in dialog and never starts a closing morph`);
+
+      await entry.click();await freeze(page,'opening',180);await finish(page);
+      await modal.getByLabel('温度',{exact:true}).fill('3');
+      await page.evaluate(()=>document.querySelector('#temp_openai').max='5');
+      await modal.getByRole('button',{name:'保存',exact:true}).click();
+      await modal.waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(()=>window.__MieMieBindingDemo.controller.state.pendingRaw.temperature),3);
+      await page.evaluate(()=>window.__MieMieBindingDemo.controller.cancelChanges());
+      await entry.click();await freeze(page,'opening',180);await finish(page);
+      const temp=modal.getByLabel('温度',{exact:true});
+      assert.equal(await modal.getByLabel('温度滑块',{exact:true}).getAttribute('max'),'5');
+      await temp.fill('5');assert(await temp.evaluate(e=>e.validity.valid));
+      await page.evaluate(()=>document.querySelector('#temp_openai').max='2');
+      await modal.getByRole('button',{name:'保存',exact:true}).click();
+      assert.equal(await page.locator('[data-parameter-motion]').count(),0);
+      assert.equal(await temp.inputValue(),'5');
+      await modal.getByRole('button',{name:'取消',exact:true}).click();await modal.waitFor({state:'hidden'});
+      await page.evaluate(()=>document.querySelector('#temp_openai').remove());
+      await entry.click();await freeze(page,'opening',180);await finish(page);
+      assert.equal(await modal.getByLabel('温度',{exact:true}).getAttribute('max'),null);
+      await modal.getByRole('button',{name:'取消',exact:true}).click();await modal.waitFor({state:'hidden'});
+      checks.push(`${width}: native temperature limit follows the current provider; a missing host slider is not an extra limit`);
 
       await entry.click();const interrupted=await freeze(page,'opening',130);
       await page.keyboard.press('Escape');const reverse=await freeze(page,'closing',0);

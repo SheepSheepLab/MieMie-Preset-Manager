@@ -1,7 +1,7 @@
 // Copyright (C) 2026 SheepSheepLab
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ChatExchange, ChatMessage } from './unicode-chat';
-import { scanPresetTags } from './tag-isolation';
+import { scanPresetTags, type IsolationSelection } from './tag-isolation';
 
 type Data = Record<string, unknown>;
 type Entry = { title: string; parent?: string; child: boolean; label: string; value: string };
@@ -27,7 +27,7 @@ function parseEntries(body: string): Entry[] | undefined {
     const title = match?.[3].trim().replace(/^\*\*|\*\*$/g, '')
       .replace(/^[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s]+/u, '')
       .normalize('NFKC').trim().replace(/\s+/g, ' ');
-    if (!match || !title || title.length > 80 || /[<>]/u.test(title)) {
+    if (!match || !title || /[<>]/u.test(title)) {
       if (entries.length) entries.at(-1)!.value += '\n' + line;
       else if (line.trim()) return;
       continue;
@@ -57,7 +57,7 @@ function afterStory(text: string) {
   return end ? end.index! + end[0].length : 0;
 }
 
-function previousStatus(chat: readonly ChatMessage[], historyEnd = chat.length, protectedTags?: readonly string[]): Snapshot | undefined {
+function previousStatus(chat: readonly ChatMessage[], historyEnd = chat.length, protectedTags?: readonly string[] | IsolationSelection): Snapshot | undefined {
   for (let i = Math.min(historyEnd, chat.length) - 1; i >= 0; i--) {
     const message = chat[i];
     if (message.is_user || message.is_system || !message.mes) continue;
@@ -114,7 +114,7 @@ function replaceStatus(tail: string, matches: RegExpMatchArray[], snapshot: stri
 /** The worldbook or preset owns the status schema. Each update replaces a named entry in the latest full snapshot. */
 export function prepareStatus(messages: Data[], chat: readonly ChatMessage[], historyEnd: number | undefined,
   warn: () => void, continuing = false, prompt = DEFAULT_STATUS_PROMPT,
-  protectedTags?: readonly string[]): ChatExchange | undefined {
+  protectedTags?: readonly string[] | IsolationSelection): ChatExchange | undefined {
   const templates = messages.flatMap((message, index) => message.role === 'system' && typeof message.content === 'string' ?
     [...message.content.matchAll(format)].map(match => ({ index, match })) : []);
   if (templates.length !== 1) return;

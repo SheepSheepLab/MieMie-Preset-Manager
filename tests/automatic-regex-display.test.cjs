@@ -35,6 +35,29 @@ for(const baseline of fixtures.baselines){
  test(label+'changed chat/session restores notice without redrawing',async()=>{const f=setup(baseline);await f.run(async()=>{await f.native.checkPresetEmbeddedRegexScripts();f.invalidate();});assert.equal(f.notices.length,1);assert.deepEqual(f.html,[]);assert.equal(f.toast.info,f.original);});
  test(label+'unsupported host and active message editor retain notice',async()=>{for(const mode of ['unsupported','editor']){const f=setup(baseline);if(mode==='unsupported')delete f.ctx.updateMessageBlock;else f.host.document.querySelector=()=>({querySelectorAll:()=>[{getClientRects:()=>[{}]}]});await f.run();assert.equal(f.notices.length,1);assert.equal(f.toast.info,f.original);}});
  test(label+'display failure replays notice without failing a confirmed preset selection',async()=>{const f=setup(baseline);f.ctx.updateMessageBlock=()=>{throw Error('display failed');};const result=await f.run(async()=>{await f.native.checkPresetEmbeddedRegexScripts();return 42;});assert.equal(result,42);assert.equal(f.notices.length,1);assert.equal(f.toast.info,f.original);});
+ test(label+'a ruleset exit redraws raw text and requests only Helper display recovery',async()=>{
+  const f=setup(baseline), changed='Plain preset', recovery='TH_REQUEST_RENDER_MESSAGE', events=[];
+  let selected=f.name;
+  f.ctx.mainApi='openai';
+  f.ctx.extensionSettings={preset_allowed_regex:{openai:[f.name]}};
+  f.ctx.getPresetManager=()=>({getSelectedPresetName:()=>selected,readPresetExtensionField:()=>[{markdownOnly:true,disabled:false}]});
+  f.ctx.eventSource={events:{[recovery]:[()=>{}]},async emit(...args){assert.deepEqual(f.html,['new text']);events.push(args);}};
+  const before=structuredClone(f.chat);
+  await automaticRegexDisplay(f.host,()=>f.ctx,changed,()=>true,async()=>{ selected=changed; });
+  assert.deepEqual(events,[[recovery,0]]);
+  assert.deepEqual(f.chat,before);
+  assert.equal(f.notices.length,0);
+ });
+ test(label+'a native reload that already painted the target does not repaint the replacement chat',async()=>{
+  const f=setup(baseline);
+  f.ctx.chatMetadata={};
+  let next=f.ctx;
+  await automaticRegexDisplay(f.host,()=>next,f.name,()=>true,async()=>{
+   await f.native.checkPresetEmbeddedRegexScripts();
+   next={...f.ctx,chatMetadata:{}};
+  });
+  assert.deepEqual(f.html,[]);
+ });
  test(label+'selection reject restores notice and original toast',async()=>{const f=setup(baseline);await assert.rejects(f.run(async()=>{await f.native.checkPresetEmbeddedRegexScripts();throw Error('select failed');}));assert.equal(f.notices.length,1);assert.equal(f.toast.info,f.original);});
  test(label+'dispose detaches pending hook immediately',async()=>{const f=setup(baseline),lifetime=new AbortController();await automaticRegexDisplay(f.host,()=>f.ctx,f.name,()=>true,async()=>{await f.native.checkPresetEmbeddedRegexScripts();lifetime.abort();assert.equal(f.toast.info,f.original);},lifetime.signal);assert.equal(f.notices.length,1);assert.deepEqual(f.html,[]);});
  test(label+'timeout detaches hook and forwards subsequent notice',async()=>{const f=setup(baseline);await f.run(async()=>{await f.native.checkPresetEmbeddedRegexScripts();[...f.timers.values()].find(t=>t.delay===20000).fn();f.native.notifyReloadCurrentChat(f.name);});assert.equal(f.notices.length,2);assert.equal(f.toast.info,f.original);assert.deepEqual(f.html,[]);});

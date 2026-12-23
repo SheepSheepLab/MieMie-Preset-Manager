@@ -78,8 +78,8 @@ for(const mode of ['standalone','native'])for(const motion of ['no-preference','
   await p.waitForFunction(()=>{const i=document.querySelector('[data-miemie-preset-manager-native] img');return i?.complete&&i.naturalWidth>0;});
   assert.equal(await p.locator(`${native} svg`).count(),0);
   const bounds=await p.locator(native).evaluate(n=>({width:n.getBoundingClientRect().width,height:n.getBoundingClientRect().height,label:n.getAttribute('aria-label'),imageWidth:n.querySelector('img').getBoundingClientRect().width,imageHeight:n.querySelector('img').getBoundingClientRect().height}));
-  assert.equal(bounds.width,64);assert.equal(bounds.height,64);assert.equal(bounds.label,'打开咩咩预设管理');
-  receipts.push(`${mode}/${motion}: successful official PNG remains visible, no fallback, accessible 64px native entry`);
+  assert(Math.abs(bounds.width-51.2)<.02);assert(Math.abs(bounds.height-51.2)<.02);assert.equal(bounds.label,'打开咩咩预设管理');
+  receipts.push(`${mode}/${motion}: successful official PNG remains visible, no fallback, accessible 51.2px native entry`);
   await p.evaluate(()=>{window.fallbackRefs={panel:presentationTest.view.panel,controller:presentationTest.controller,image:document.querySelector('[data-miemie-preset-manager-native] img')};fallbackRefs.image.src='data:image/png;base64,AA==';});
   await p.locator(`${native} [data-preset-manager-icon-fallback]`).waitFor();
   assert.equal(await p.locator(`${native} img`).count(),0);
@@ -92,6 +92,13 @@ for(const mode of ['standalone','native'])for(const motion of ['no-preference','
   assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('miemie_preset_manager_dock_v1')).side),'left');
   for(let i=0;i<2;i++){
     await p.locator(native).click();await p.waitForFunction(()=>presentationTest.view.panel.dataset.surfaceState==='open'&&!presentationTest.view.panel.inert);
+    const panelCoversLauncher=()=>p.locator(native).evaluate(n=>{
+      const r=n.getBoundingClientRect();
+      return !!document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.closest('.miemie-pm');
+    });
+    assert(await panelCoversLauncher(),'narrow panel must cover the launcher');
+    await p.evaluate(()=>document.dispatchEvent(new Event('miemie:preset-above-compact-notice')));
+    assert(await panelCoversLauncher(),'raising the panel must preserve the layer order');
     await p.locator(native).evaluate(n=>n.click());
     await p.evaluate(()=>presentationTest.source.settled());
     assert(await p.evaluate(()=>fallbackRefs.panel===presentationTest.view.panel&&fallbackRefs.controller===presentationTest.controller));
@@ -170,7 +177,10 @@ async function checkDockReturn(page,from,to,panelStart) {
   assert.deepEqual(await settingsButton(p).evaluate(n=>({
     border:getComputedStyle(n).borderTopWidth,icon:n.querySelector('svg').getBoundingClientRect().width,
     target:n.getBoundingClientRect().width,
-  })),{border:'0px',icon:24,target:44});
+    height:n.getBoundingClientRect().height,
+    capsule:!!n.closest('.mm-frame.mm-capsule-surface'),
+  })),{border:'0px',icon:21,target:44,height:44,capsule:true});
+  assert.ok(await hit(settingsButton(p)),'the compact gear retains a full, unobstructed hit target');
   await settingsButton(p).click();
   const card=settingsDialog(p).locator('.mm-launcher-card');
   assert.equal(await card.getByRole('slider',{name:'悬浮球大小'}).count(),1);
@@ -182,17 +192,17 @@ async function checkDockReturn(page,from,to,panelStart) {
   await p.keyboard.press('Tab');
   assert.equal(await sizeSlider(p).evaluate(n=>n===document.activeElement),true);
   await sizeSlider(p).press('Home');
-  assert.equal((await orbPosition(p)).size,32);
+  assert.equal((await orbPosition(p)).size,38.4);
   await sizeSlider(p).press('End');
-  assert.equal((await orbPosition(p)).size,96);
+  assert.equal((await orbPosition(p)).size,64);
   await dockSwitch(p).click();
   assert.equal(await dockSwitch(p).getAttribute('aria-checked'),'true');
-  assert.equal((await orbPosition(p)).left,1200-48);
-  await checkLauncherPreview(p,true,51);
+  assert.equal((await orbPosition(p)).left,1200-32);
+  await checkLauncherPreview(p,true,42.5);
   await dockSwitch(p).click();
-  await checkLauncherPreview(p,false,51);
+  await checkLauncherPreview(p,false,42.5);
   await dockSwitch(p).click();
-  await checkLauncherPreview(p,true,51);
+  await checkLauncherPreview(p,true,42.5);
   await p.keyboard.press('Escape');
   assert.equal(await settingsDialog(p).isVisible(),false);
   assert.equal(await settingsButton(p).evaluate(n=>n===document.activeElement),true);
@@ -200,7 +210,7 @@ async function checkDockReturn(page,from,to,panelStart) {
   const orb=await orbPosition(p), y=orb.top+orb.size/2;
   await p.mouse.move(1100,y);
   await p.mouse.move(1190,y);
-  await p.waitForFunction(()=>document.querySelector('[data-pm-tucked]').getBoundingClientRect().left<1148);
+  await p.waitForFunction(()=>document.querySelector('[data-pm-tucked]').getBoundingClientRect().left<1166);
   assert.equal(await p.locator(native).evaluate(n=>getComputedStyle(n).cursor),'grab');
   await p.mouse.click(1190,y);
   assert.equal(await p.locator('.miemie-pm').isVisible(),false);
@@ -213,22 +223,22 @@ async function checkDockReturn(page,from,to,panelStart) {
   await p.waitForFunction(()=>presentationTest.view.panel.dataset.surfaceState==='open'&&!presentationTest.view.panel.inert);
   await checkDockGap(p,'right');
   const expandedRight=await orbPosition(p);
-  assert.equal(expandedRight.left,1200-10-96);
-  await p.mouse.move(expandedRight.left+48,expandedRight.top+48);
+  assert.equal(expandedRight.left,1200-10-64);
+  await p.mouse.move(expandedRight.left+32,expandedRight.top+32);
   assert.equal(await p.locator(native).evaluate(n=>getComputedStyle(n).translate),'none');
   await checkDockGap(p,'right');
   await installNative(p);
   assert.equal(await p.locator(standalone).count(),0);
-  assert.equal((await orbPosition(p)).size,96);
+  assert.equal((await orbPosition(p)).size,64);
   assert.equal(await p.locator(native).getAttribute('data-pm-tucked'),'');
   await p.evaluate(()=>pinnedHub.honeycomb());
   await p.waitForFunction(()=>presentationTest.view.panel.dataset.surfaceState==='open'&&!presentationTest.view.panel.inert);
   await settingsButton(p).click();
-  assert.equal(await sizeSlider(p).inputValue(),'150');
-  await checkLauncherPreview(p,true,51);
+  assert.equal(await sizeSlider(p).inputValue(),'125');
+  await checkLauncherPreview(p,true,42.5);
   await sizeSlider(p).press('Home');
-  assert.equal((await orbPosition(p)).size,32);
-  await checkLauncherPreview(p,true,17);
+  assert.equal((await orbPosition(p)).size,38.4);
+  await checkLauncherPreview(p,true,25.5);
   await settingsDialog(p).getByRole('button',{name:'返回',exact:true}).click();
   assert.equal(await settingsButton(p).evaluate(n=>n===document.activeElement),true);
   await returnWindow(p);
@@ -237,10 +247,10 @@ async function checkDockReturn(page,from,to,panelStart) {
   await p.waitForFunction(()=>presentationTest.view.panel.dataset.surfaceState==='open'&&!presentationTest.view.panel.inert);
   assert.equal(await p.evaluate(()=>pinnedHub.surface.ownsNative(presentationTest.view.panel)),true);
   await checkDockGap(p,'right');
-  assert.equal((await orbPosition(p)).left,1200-10-32);
+  assert.equal((await orbPosition(p)).left,1200-10-38.4);
   const rightPanel=await panelGeometry(p);
-  await Promise.all([checkDockReturn(p,1200-10-32,1200-16,rightPanel),returnWindow(p)]);
-  assert.equal((await orbPosition(p)).left,1200-16);
+  await Promise.all([checkDockReturn(p,1200-10-38.4,1200-19.2,rightPanel),returnWindow(p)]);
+  assert.equal((await orbPosition(p)).left,1200-19.2);
   assert.equal(await p.evaluate(()=>reorderTest.writes),0);
   await p.evaluate(()=>localStorage.setItem('miemie_preset_manager_dock_v1',JSON.stringify({side:'left',ratio:.6})));
   await p.reload(); await ready(p);
@@ -250,8 +260,8 @@ async function checkDockReturn(page,from,to,panelStart) {
   await checkDockGap(p,'left');
   assert.equal((await orbPosition(p)).left,10);
   const leftPanel=await panelGeometry(p);
-  await Promise.all([checkDockReturn(p,10,-16,leftPanel),p.locator(native).click()]);
-  assert.equal((await orbPosition(p)).left,-16);
+  await Promise.all([checkDockReturn(p,10,-19.2,leftPanel),p.locator(native).click()]);
+  assert.equal((await orbPosition(p)).left,-19.2);
   receipts.push('Launcher settings: stable open gap; Return in Hub Native and orb click in Standalone synchronize both animations on the same clock and converge at the right and left edges');
   await p.context().close();
 }
@@ -260,16 +270,24 @@ async function checkDockReturn(page,from,to,panelStart) {
   await returnWindow(p);
   await p.locator(native).tap();
   await p.waitForFunction(()=>presentationTest.view.panel.dataset.surfaceState==='open');
-  assert.equal(await hit(p.locator(native)),false);
+  // Narrow single-window mode keeps the launcher below the open editor.
+  // Check the actual hit target, then verify it comes back after closing.
+  assert.deepEqual(await p.locator(native).evaluate(orb=>{
+    const r=orb.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    const target=document.elementFromPoint(x,y);
+    return {inside:!!target?.closest('.miemie-pm'),covered:!orb.contains(target),
+      usableWhenRestored:r.width>=44 && r.height>=44};
+  }),{inside:true,covered:true,usableWhenRestored:true});
   await returnWindow(p);
+  assert.ok(await hit(p.locator(native)),'closing the panel restores the launcher');
   await p.locator(native).tap();
   await p.waitForFunction(()=>presentationTest.view.panel.dataset.surfaceState==='open');
   await settingsButton(p).tap();
   await sizeSlider(p).press('End');
   await dockSwitch(p).tap();
-  await checkLauncherPreview(p,true,51);
+  await checkLauncherPreview(p,true,42.5);
   await p.setViewportSize({width:320,height:740});
-  await checkLauncherPreview(p,true,51);
+  await checkLauncherPreview(p,true,42.5);
   assert.ok(await settingsDialog(p).locator('.mm-launcher-card').evaluate(n=>n.scrollWidth<=n.clientWidth));
   await p.setViewportSize({width:390,height:844});
   await p.screenshot({path:path.join(out,'launcher-settings-mobile.png'),animations:'disabled'});
@@ -287,10 +305,10 @@ async function checkDockReturn(page,from,to,panelStart) {
   assert.equal(grabbed.top+grabbed.size/2,y);
   await send('touchMove',22,y+65); await send('touchEnd');
   await p.waitForFunction(()=>JSON.parse(localStorage.getItem('miemie_preset_manager_dock_v1')).side==='left');
-  assert.equal((await orbPosition(p)).left,-48);
+  assert.equal((await orbPosition(p)).left,-32);
   assert.equal(await p.locator('.miemie-pm').isVisible(),false);
   await p.reload(); await ready(p);
-  assert.equal((await orbPosition(p)).size,96);
+  assert.equal((await orbPosition(p)).size,64);
   assert.equal(await p.locator(native).getAttribute('data-pm-tucked'),'');
   await returnWindow(p);
   const next=await orbPosition(p), nextY=Math.round(next.top+next.size/2);
@@ -299,9 +317,9 @@ async function checkDockReturn(page,from,to,panelStart) {
   assert.ok(await p.locator('.miemie-pm').evaluate(n=>{const r=n.getBoundingClientRect();return r.left>=10&&r.right<=380;}));
   await returnWindow(p);
   assert.equal(await p.locator(native).evaluate(n=>n.getAnimations().length),0);
-  assert.equal((await orbPosition(p)).left,-48);
+  assert.equal((await orbPosition(p)).left,-32);
   assert.equal(await p.evaluate(()=>reorderTest.writes),0);
-  receipts.push('Touch opens from the regular launcher and closes via Return when covered; tucked short pull cancels, 0.9s hold centers, horizontal pull opens, and reduced motion returns directly to the stored dock');
+  receipts.push('Touch opens from the regular launcher, which stays below the narrow panel and becomes clickable again after closing; tucked short pull cancels, 0.9s hold centers, horizontal pull opens, and reduced motion returns directly to the stored dock');
   await p.context().close();
 }
 
@@ -353,11 +371,20 @@ await flightPage.locator(native).click();
 await flightPage.waitForFunction(()=>presentationTest.view.panel.dataset.surfaceState==='opening');
 const flightPlacement=await panelPlacement(flightPage);
 const flightMotion=await flightPage.evaluate(()=>nativeMotionCount);
+assert.deepEqual(await flightPage.locator('.miemie-pm').evaluate(p=>{
+  const scroll=p.querySelector('.mm-frame>.mm-scroll');
+  return [getComputedStyle(scroll).overflowAnchor,getComputedStyle(scroll).contain,
+    p.getAnimations()[0]?.effect.getTiming().duration,p.querySelector('.mm-frame').style.filter];
+}),['none','layout',520,'blur(14px)'],'Keep the moving edge independent of list layout and browser scroll compensation');
 await flightPage.evaluate(()=>{for(let i=0;i<8;i++)document.querySelector('[data-miemie-preset-manager-native]').click();});
 assert.equal(await flightPage.locator('.miemie-pm').evaluate(p=>p.inert),true,'Repeat opens cannot unlock the active flight');
 assert.deepEqual(await panelPlacement(flightPage),flightPlacement,'Repeat opens cannot clear the active flight placement');
 await flightPage.waitForFunction(()=>presentationTest.view.panel.dataset.surfaceState==='open'&&!presentationTest.view.panel.inert);
-assert.equal(await flightPage.evaluate(()=>nativeMotionCount),flightMotion+2,'Only the original window motion and its two hero landing animations run');
+assert.equal(await flightPage.evaluate(()=>nativeMotionCount),flightMotion+3,'One landing each for the portrait, veil and content blur, with no duplicate flight');
+assert.equal(await flightPage.locator('.miemie-pm>.mm-frame').evaluate(n=>n.style.filter),'','Content blur is cleared at rest');
+assert.deepEqual(await flightPage.locator('.miemie-pm>.mm-frame>.mm-scroll').evaluate(n=>
+  [getComputedStyle(n).overflowAnchor,getComputedStyle(n.querySelector('.mm-list>.mm-card')).contentVisibility]),
+  ['auto','auto'],'Restore normal anchoring and make offscreen prompt contents skippable');
 assert.equal(await flightPage.locator('[data-preset-manager-surface-splash]').count(),0);
 await checkNativeIdentity(flightPage);
 const settled=await panelGeometry(flightPage);
@@ -381,65 +408,69 @@ assert.equal(await flightPage.locator('[data-preset-manager-surface-splash]').co
 assert.deepEqual(await flightPage.evaluate(()=>pinnedHub.warnings),[]);
 receipts.push('Formal closePanel with immediate repeated Native reopen serializes both flights, retains one panel and restores native placement');
 await flightPage.evaluate(async()=>{await presentationTest.source.dispose();await pinnedHub.dispose();});await flightPage.close();
-// Owner regression: rect overlap alone must never move card actions. Use the
-// real production view/orb and fallback stacking behavior without popovers.
-async function clearanceState(page){return page.locator('.mm-card').evaluateAll(nodes=>nodes.map(n=>({side:n.dataset.orbClearance||'',left:n.style.getPropertyValue('--mm-orb-left'),right:n.style.getPropertyValue('--mm-orb-right')})));}
-async function noClearance(page){await page.waitForFunction(()=>[...document.querySelectorAll('.mm-card')].every(n=>!n.dataset.orbClearance&&!n.style.getPropertyValue('--mm-orb-left')&&!n.style.getPropertyValue('--mm-orb-right')));}
-async function overlapCard(page,above){await page.evaluate(above=>{const p=presentationTest.view.panel,o=document.querySelector('[data-miemie-preset-manager-native]'),r=p.querySelector('.mm-card[data-id=c]').getBoundingClientRect();p.style.setProperty('z-index',above?'2147483500':'2147483000','important');o.style.setProperty('left',`${r.right-64}px`,'important');o.style.setProperty('top',`${r.top+r.height/2-32}px`,'important');o.style.setProperty('transform','none','important');o.style.setProperty('transition','none','important');},above);}
-for(const width of [1512,390]){
-const p=await pageAt({width,height:844},{reducedMotion:'reduce',withoutTopLayer:true});
-await overlapCard(p,true);await noClearance(p);
-assert.deepEqual(await clearanceState(p),Array(4).fill({side:'',left:'',right:''}));
-const aligned=await p.locator('.mm-card').evaluateAll(nodes=>nodes.map(n=>n.querySelector('button[aria-label="编辑条目"]').getBoundingClientRect().right));assert(Math.max(...aligned)-Math.min(...aligned)<.5);
-// Numeric z-index is insufficient: the orb is inside a lower stacking context.
-await p.evaluate(()=>{const o=document.querySelector('[data-miemie-preset-manager-native]'),wrapper=document.createElement('div');wrapper.id='orb-lower-context';wrapper.style.cssText='position:fixed;z-index:1';document.body.append(wrapper);wrapper.append(o);});
-await overlapCard(p,false);await noClearance(p);
-await p.evaluate(()=>{const wrapper=document.getElementById('orb-lower-context');document.body.append(wrapper.firstChild);wrapper.remove();});
-await overlapCard(p,true);await noClearance(p);
-receipts.push(`${width}px: overlapping orb behind panel or in lower stacking context adds no clearance; all card actions align`);
-await overlapCard(p,false);await p.waitForFunction(()=>!!document.querySelector('.mm-card[data-id=c]').style.getPropertyValue('--mm-orb-right'));
-for(const control of await p.locator('.mm-card[data-id=c] button').all())assert(await hit(control),'foreground orb leaves a real 44px card control reachable');
-receipts.push(`${width}px: genuinely foreground orb permits bounded clearance and keeps card controls reachable`);
-await overlapCard(p,true);await noClearance(p);
-if(width===390){await p.screenshot({path:path.join(out,'13-mobile-panel-above-orb-aligned.png')});screenshots.push('13-mobile-panel-above-orb-aligned.png');}else{await p.screenshot({path:path.join(out,'14-desktop-panel-above-orb-aligned.png')});screenshots.push('14-desktop-panel-above-orb-aligned.png');}
-await p.close();
+// A draggable launcher may overlap the surface, but does not dictate its layout.
+async function captureOrbLayout(page){
+  return {
+    panel:await panelGeometry(page),
+    cards:await page.locator('.mm-card').evaluateAll(cards=>cards.map(card=>{
+      const rect=node=>{const {x,y,width,height}=node.getBoundingClientRect();return [x,y,width,height];};
+      const {paddingInlineStart,paddingInlineEnd,flexWrap}=getComputedStyle(card);
+      return {card:rect(card),actions:[...card.querySelectorAll('button')].map(rect),paddingInlineStart,paddingInlineEnd,flexWrap};
+    })),
+  };
 }
-let clearancePage=await pageAt({width:390,height:844},{reducedMotion:'reduce',withoutTopLayer:true});
-for(const [name,hide,show]of [
-['hidden',o=>{o.hidden=true;},o=>{o.hidden=false;}],
-['display none',o=>{o.style.display='none';},o=>{o.style.removeProperty('display');}],
-['visibility hidden',o=>{o.style.visibility='hidden';},o=>{o.style.removeProperty('visibility');}],
-['opacity zero',o=>{o.style.opacity='0';},o=>{o.style.removeProperty('opacity');}],
-]){
-await overlapCard(clearancePage,false);await clearancePage.waitForFunction(()=>!!document.querySelector('.mm-card[data-id=c]').style.getPropertyValue('--mm-orb-right'));
-await clearancePage.locator(native).evaluate(hide);await noClearance(clearancePage);
-await clearancePage.locator(native).evaluate(show);await clearancePage.waitForFunction(()=>!!document.querySelector('.mm-card[data-id=c]').style.getPropertyValue('--mm-orb-right'));
-receipts.push(`Orb ${name} clears existing clearance; visible foreground state restores only valid clearance`);
+for(const width of [1512,390]) for(const withoutTopLayer of [false,true]){
+  const p=await pageAt({width,height:844},{reducedMotion:'reduce',withoutTopLayer});
+  const ball=p.locator(native);
+  const layout=await captureOrbLayout(p);
+  for(const target of ['.mm-card[data-id=c]','.mm-category-row']){
+    await ball.evaluate((orb,selector)=>{
+      const rect=presentationTest.view.panel.querySelector(selector).getBoundingClientRect(), bounds=orb.getBoundingClientRect();
+      Object.assign(orb.style,{
+        left:`${rect.right-bounds.width-8}px`,
+        top:`${rect.top+(rect.height-bounds.height)/2}px`,
+        transform:'none',
+        transition:'none',
+      });
+    },target);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.ok(await hit(ball),`${width}px: orb remains on top of ${target}`);
+    assert.equal(await ball.evaluate(orb=>orb.inert),false);
+    assert.deepEqual(await captureOrbLayout(p),layout,`${width}px: overlapping ${target} cannot shift controls`);
+  }
+  const center=await ball.boundingBox();
+  const startX=center.x+center.width/2, startY=center.y+center.height/2;
+  const awayX=startX>width/2?width*.12:width*.85;
+  await p.mouse.move(startX,startY);
+  await p.mouse.down();
+  await p.mouse.move(awayX,180,{steps:7});
+  assert.deepEqual(await captureOrbLayout(p),layout,`${width}px: dragging does not reposition the page`);
+  const dragged=await ball.boundingBox();
+  assert.ok(Math.abs(dragged.x-center.x)>50,`${width}px: ball pointer moves while the panel stays visible`);
+  await p.mouse.up();
+  assert.deepEqual(await captureOrbLayout(p),layout,`${width}px: release does not reposition the page`);
+  assert.ok(await p.getByRole('button',{name:'关闭预设管理',exact:true}).isVisible());
+  const name=`${width}px/${withoutTopLayer?'fallback':'popover'}`;
+  receipts.push(`${name}: card actions and fixed controls retain their geometry under a draggable foreground orb`);
+  await returnWindow(p);
+  await p.context().close();
 }
-await clearancePage.evaluate(()=>{const o=document.querySelector('[data-miemie-preset-manager-native]'),wrapper=document.createElement('div');wrapper.id='orb-fade-parent';wrapper.style.cssText='position:fixed;z-index:2147483300;opacity:1;transition:opacity .05s linear';document.body.append(wrapper);wrapper.append(o);});
-await clearancePage.waitForFunction(()=>!!document.querySelector('.mm-card[data-id=c]').style.getPropertyValue('--mm-orb-right'));
-await clearancePage.evaluate(()=>{const wrapper=document.getElementById('orb-fade-parent');getComputedStyle(wrapper).opacity;wrapper.style.opacity='0';});await noClearance(clearancePage);
-await clearancePage.evaluate(()=>{const wrapper=document.getElementById('orb-fade-parent');document.body.append(wrapper.firstChild);wrapper.remove();});await overlapCard(clearancePage,false);await clearancePage.waitForFunction(()=>!!document.querySelector('.mm-card[data-id=c]').style.getPropertyValue('--mm-orb-right'));
-receipts.push('Ancestor opacity transition completion clears clearance; restoring a visible foreground orb reevaluates paint order');
-await clearancePage.evaluate(()=>{const o=document.querySelector('[data-miemie-preset-manager-native]');window.savedClearanceOrb=o;o.remove();});await noClearance(clearancePage);
-await clearancePage.evaluate(()=>document.body.append(savedClearanceOrb));await overlapCard(clearancePage,false);await clearancePage.waitForFunction(()=>!!document.querySelector('.mm-card[data-id=c]').style.getPropertyValue('--mm-orb-right'));
-await clearancePage.evaluate(async()=>presentationTest.source.dispose());await noClearance(clearancePage);assert.equal(await clearancePage.locator(native).count(),0);
-receipts.push('Detached/disposed native orb and no-orb mode clear previous card clearance');await clearancePage.close();
-clearancePage=await pageAt({width:390,height:844},{reducedMotion:'reduce',withoutTopLayer:true});await overlapCard(clearancePage,false);await clearancePage.waitForFunction(()=>!!document.querySelector('.mm-card[data-id=c]').style.getPropertyValue('--mm-orb-right'));
-await clearancePage.evaluate(()=>{const o=document.querySelector('[data-miemie-preset-manager-native]');o.style.setProperty('left','0px','important');o.style.setProperty('top','0px','important');});await noClearance(clearancePage);
-await overlapCard(clearancePage,false);await clearancePage.waitForFunction(()=>!!document.querySelector('.mm-card[data-id=c]').style.getPropertyValue('--mm-orb-right'));
-await clearancePage.setViewportSize({width:1512,height:859});await clearancePage.locator(native).evaluate(n=>{n.style.removeProperty('left');n.style.removeProperty('top');});await noClearance(clearancePage);
-await returnWindow(clearancePage);await noClearance(clearancePage);await openNative(clearancePage);await overlapCard(clearancePage,true);await noClearance(clearancePage);
-receipts.push('Dock position change, viewport resize, close/reopen do not leave stale clearance');await clearancePage.close();
 // Read-only host header: no Prompt/chat-content access, writes or draft reset.
 let headerPage=await pageAt();
 await headerPage.addInitScript(()=>{
-  const listeners=new Map();window.headerEvents={on(name,fn){if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn);},removeListener(name,fn){listeners.get(name)?.delete(fn);},emit(name){for(const fn of [...listeners.get(name)||[]])fn();},count(){return [...listeners.values()].reduce((n,set)=>n+set.size,0);}};
+  const listeners=new Map();window.headerEvents={on(name,fn){if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn);},removeListener(name,fn){listeners.get(name)?.delete(fn);},emit(name){for(const fn of [...listeners.get(name)||[]])fn();},counts(){return Object.fromEntries([...listeners].map(([k,v])=>[k,v.size]));},
+    count(){return [...listeners.values()].reduce((n,set)=>n+set.size,0);}};
   window.headerContext={characters:[],eventTypes:{CHAT_CHANGED:'chat_id_changed',CHARACTER_EDITED:'character_edited',CHARACTER_RENAMED:'character_renamed'},eventSource:headerEvents};
   window.SillyTavern={getContext(){if(window.headerReadFailure)throw Error('synthetic host not ready');return headerContext;}};
 });
 await headerPage.reload();await ready(headerPage);
-const subtitle=headerPage.locator('.mm-subtitle');assert.equal(await headerPage.locator('.mm-brand h2').textContent(),'咩咩预设管理 '+require('../manifest.json').version);assert.equal(await subtitle.textContent(),'请打开单人角色聊天');await shot(headerPage,'15-header-no-character.png');
+const subtitle=headerPage.locator('.mm-brand .mm-subtitle:not(.mm-draft-scope)');
+await headerPage.locator('.mm-brand .mm-draft-scope').waitFor({state:'attached'});
+assert.equal(await headerPage.locator('.mm-brand .mm-draft-scope').isVisible(),false);
+assert.equal(await subtitle.isVisible(),true);
+const expectedListeners={chat_id_changed:2,character_edited:1,character_renamed:1};
+assert.deepEqual(await headerPage.evaluate(()=>headerEvents.counts()),expectedListeners);
+assert.equal(await headerPage.locator('.mm-brand h2').textContent(),'咩咩预设管理 '+require('../manifest.json').version);assert.equal(await subtitle.textContent(),'请打开单人角色聊天');await shot(headerPage,'15-header-no-character.png');
 await headerPage.evaluate(()=>{headerContext.characterId=0;headerContext.characters=[{name:'Synthetic Character A'},{name:'Synthetic Character B'}];headerEvents.emit('chat_id_changed');});assert.equal(await subtitle.textContent(),'当前角色：Synthetic Character A');
 await headerPage.evaluate(()=>{headerContext.characterId='1';headerEvents.emit('chat_id_changed');});assert.equal(await subtitle.textContent(),'当前角色：Synthetic Character B');
 await headerPage.evaluate(()=>{headerContext.characters[1].name='Synthetic Character Renamed';headerEvents.emit('character_renamed');});assert.equal(await subtitle.textContent(),'当前角色：Synthetic Character Renamed');await shot(headerPage,'16-header-current-character.png');
@@ -448,7 +479,10 @@ receipts.push('Official header: Chinese name/version once; current character fol
 await headerPage.evaluate(()=>{headerContext.groupId='synthetic-group';headerEvents.emit('chat_id_changed');});assert.equal(await subtitle.textContent(),'请打开单人角色聊天');
 await headerPage.evaluate(()=>{delete headerContext.groupId;headerContext.characterId=99;headerEvents.emit('chat_id_changed');});assert.equal(await subtitle.textContent(),'请打开单人角色聊天');
 await headerPage.evaluate(()=>{window.headerReadFailure=true;presentationTest.view.open();});assert.equal(await subtitle.textContent(),'请打开单人角色聊天');
-await headerPage.evaluate(()=>{window.headerReadFailure=false;headerContext.characterId=0;presentationTest.view.open();});assert.equal(await subtitle.textContent(),'当前角色：Synthetic Character A');assert.equal(await headerPage.evaluate(()=>headerEvents.count()),3);
+await headerPage.evaluate(()=>{window.headerReadFailure=false;headerContext.characterId=0;presentationTest.view.open();});assert.equal(await subtitle.textContent(),'当前角色：Synthetic Character A');// Three header listeners plus one prompt-usage observer for chat changes.
+assert.deepEqual(await headerPage.evaluate(()=>headerEvents.counts()),expectedListeners);
+await headerPage.evaluate(()=>{presentationTest.view.close();presentationTest.view.open();});
+assert.deepEqual(await headerPage.evaluate(()=>headerEvents.counts()),expectedListeners);
 receipts.push('No single-character context or unavailable host uses official fallback; reopen refreshes and binds exactly one header listener per event');
 await headerPage.locator('.mm-card[data-id=a]').getByRole('button',{name:'编辑条目',exact:true}).click();const headerEditor=headerPage.getByRole('dialog',{name:'编辑条目',exact:true});await headerEditor.getByLabel('内容',{exact:true}).fill('Synthetic unsaved header-change draft');
 const sessionBeforeHeader=await headerPage.evaluate(()=>JSON.stringify(presentationTest.controller.state));
@@ -459,7 +493,15 @@ receipts.push('Header changes leave dirty session/draft and host writes untouche
 let page=await pageAt();
 const same=await page.evaluate(()=>{window.originalPresentationRefs={panel:window.presentationTest.view.panel,controller:window.presentationTest.controller};return document.querySelectorAll('.miemie-pm').length;});assert.equal(same,1);
 await page.mouse.move(0,0);const geometry=await page.evaluate(()=>{const p=document.querySelector('.miemie-pm'),h=p.querySelector('.mm-brandline'),i=p.querySelector('[data-tool-icon]'),o=document.querySelector('[data-miemie-preset-manager-native]');return {panel:[p.offsetWidth,p.offsetHeight],orb:[o.offsetWidth,o.offsetHeight],header:h.offsetHeight,icon:[i.offsetWidth,i.offsetHeight],radius:getComputedStyle(p).borderRadius,headerSrc:i.src,orbSrc:o.querySelector('img').src,footer:p.querySelector('.mm-return').textContent};});
-assert.deepEqual(geometry.panel,[600,780]);assert.deepEqual(geometry.orb,[64,64]);assert.equal(geometry.header,81);assert.deepEqual(geometry.icon,[52,52]);assert.equal(geometry.radius,'16px');assert.equal(geometry.footer,'返回');assert.equal(geometry.headerSrc,geometry.orbSrc);assert.deepEqual(Buffer.from(geometry.headerSrc.split(',')[1],'base64'),fs.readFileSync(path.join(root,'assets/preset-manager-icon.png')));receipts.push('Actual 600×780 application window, 81/52px official header, unchanged PNG and Footer Return; no full-screen overlay');
+assert.deepEqual(geometry.panel,[600,780]);assert.deepEqual(geometry.orb,[51,51]);assert.equal(geometry.header,49);assert.deepEqual(geometry.icon,[29,29]);
+assert.ok(await page.locator('.mm-frame.mm-capsule-surface .mm-brandline').evaluate(h=>{
+  const box=h.getBoundingClientRect();
+  return [...h.querySelectorAll('img,button,h2,.mm-subtitle')].filter(n=>n.offsetWidth>0).every(n=>{
+    const r=n.getBoundingClientRect();
+    return r.top>=box.top && r.bottom<=box.bottom && r.left>=box.left && r.right<=box.right;
+  });
+}),'title and controls fit in the compact header');
+assert.equal(geometry.radius,'16px');assert.equal(geometry.footer,'返回');assert.equal(geometry.headerSrc,geometry.orbSrc);assert.deepEqual(Buffer.from(geometry.headerSrc.split(',')[1],'base64'),fs.readFileSync(path.join(root,'assets/preset-manager-icon.png')));receipts.push('Actual 600×780 application window, 49/29px capsule header, unchanged PNG and Footer Return; no full-screen overlay');
 await shot(page,'01-desktop-main.png');await returnWindow(page);await shot(page,'07-standalone-orb.png');
 await page.evaluate(()=>{window.originalPresentationRefs={panel:window.presentationTest.view.panel,controller:window.presentationTest.controller};window.motionLog=[];const animate=Element.prototype.animate;Element.prototype.animate=function(f,o){window.motionLog.push({panel:this===window.presentationTest.view.panel,hero:'presetManagerHeaderHero' in this.dataset,hubHero:'surfaceHero' in this.dataset,frames:f,options:o});return animate.call(this,f,o);};});
 await page.locator(standalone).click();await page.waitForFunction(()=>document.querySelector('[data-preset-manager-header-hero]'));assert.equal(await page.locator('.miemie-pm').evaluate(n=>n.inert),true);
@@ -472,7 +514,7 @@ assert.equal(await page.evaluate(()=>window.thresholdTransform),'none');assert.e
 const dock=await page.evaluate(()=>JSON.parse(localStorage.getItem('miemie_preset_manager_dock_v1')));assert.equal(dock.side,'left');assert.equal(await page.locator(standalone).evaluate(n=>parseFloat(n.style.left)),10);assert.equal(await page.evaluate(()=>localStorage.getItem('miemie_polisher_dock_v1')),null);receipts.push('7px threshold, drag click suppression, left Dock persists side/ratio under product-only storage key');
 await page.reload();await ready(page);await page.evaluate(()=>{window.originalPresentationRefs={panel:window.presentationTest.view.panel,controller:window.presentationTest.controller};window.motionLog=[];const animate=Element.prototype.animate;Element.prototype.animate=function(f,o){window.motionLog.push({panel:this===window.presentationTest.view.panel,hero:'presetManagerHeaderHero' in this.dataset,hubHero:'surfaceHero' in this.dataset,frames:f,options:o});return animate.call(this,f,o);};});assert.equal(await page.locator(standalone).evaluate(n=>parseFloat(n.style.left)),10);await returnWindow(page);
 // Real mouse pointer path to right.
-let r=await page.locator(standalone).boundingBox();await page.mouse.move(r.x+32,r.y+32);await page.mouse.down();await page.mouse.move(1470,400,{steps:12});await page.mouse.up();assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('miemie_preset_manager_dock_v1')).side),'right');receipts.push('Actual browser mouse drag docks right; persisted Dock survives reload');
+let r=await page.locator(standalone).boundingBox();await page.mouse.move(r.x+r.width/2,r.y+r.height/2);await page.mouse.down();await page.mouse.move(1470,400,{steps:12});await page.mouse.up();assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('miemie_preset_manager_dock_v1')).side),'right');receipts.push('Actual browser mouse drag docks right; persisted Dock survives reload');
 // Rotation and resize interruption settles fresh geometry.
 await page.locator(standalone).click();await page.waitForFunction(()=>document.querySelector('.miemie-pm').dataset.surfaceState==='opening');await page.setViewportSize({width:390,height:844});await page.evaluate(()=>dispatchEvent(new Event('orientationchange')));await page.waitForFunction(()=>document.querySelector('.miemie-pm').dataset.surfaceState==='open');assert.equal(await page.locator('[data-preset-manager-surface-splash]').count(),0);assert.equal(await page.locator('.miemie-pm').evaluate(n=>n.getAnimations().length),0);receipts.push('Resize/rotation during native flight cancels old animation and settles current geometry without stale hero');
 await page.setViewportSize({width:1512,height:859});
@@ -488,7 +530,7 @@ assert.equal(await page.locator(standalone).count(),0,JSON.stringify(await page.
 await page.evaluate(()=>{window.motionLog=[];return pinnedHub.honeycomb();});assert.equal(await page.locator('[data-miemie-preset-manager-native]').count(),0);assert(await page.evaluate(()=>motionLog.some(x=>x.hubHero)&&!motionLog.some(x=>x.hero)));assert.equal(await page.evaluate(()=>pinnedHub.surface.state),'panel:miemie.preset-manager');assert.equal(await editor.getByLabel('内容',{exact:true}).inputValue(),'Synthetic unsaved editor draft across Hub handoff.');assert.equal(await page.evaluate(()=>presentationTest.controller.state.dirty),true);receipts.push('Pinned Hub validate/provide/Surface: repeated ready creates one factory/panel; Honeycomb uses only Hub motion; local Dirty and editor draft survive');
 // Programmatic presentation close deliberately preserves dirty and draft, as Hub navigation does.
 await page.evaluate(()=>pinnedHub.runtime.get('miemie.preset-manager').enabled);await page.evaluate(()=>pinnedHub.surface.close('panel:miemie.preset-manager'));assert.equal(await page.evaluate(()=>pinnedHub.surface.state),'menu');assert.equal(await page.evaluate(()=>pinnedHub.counts().paused),false);receipts.push('Formal Hub closePanel-equivalent Surface close restores Launcher state without disposing business');
-await page.evaluate(()=>pinnedHub.nativeEntries.set('miemie.preset-manager',true));assert.equal(await page.locator(native).count(),1);assert.equal(await page.locator(native).getAttribute('data-miemie-preset-manager-mode'),'native');assert.equal(await page.locator(native).evaluate(n=>n.offsetWidth),64);
+await page.evaluate(()=>pinnedHub.nativeEntries.set('miemie.preset-manager',true));assert.equal(await page.locator(native).count(),1);assert.equal(await page.locator(native).getAttribute('data-miemie-preset-manager-mode'),'native');assert.equal(await page.locator(native).evaluate(n=>n.offsetWidth),51);
 await page.evaluate(()=>{window.motionLog=[];});await page.locator(native).click();await page.waitForFunction(()=>document.querySelector('.miemie-pm').dataset.surfaceState==='open'&&!document.querySelector('.miemie-pm').inert);assert(await page.evaluate(()=>motionLog.some(x=>x.hero)&&!motionLog.some(x=>x.hubHero)));assert.equal(await page.evaluate(()=>pinnedHub.counts().factoryCount),1);assert.equal(await editor.getByLabel('内容',{exact:true}).inputValue(),'Synthetic unsaved editor draft across Hub handoff.');receipts.push('Actual pinned Native registry preference on mounts shared Native Launcher; Hub open uses same panel/controller and Native motion only');
 await page.evaluate(()=>pinnedHub.surface.acquireHub('miemie.preset-manager','test-native-release'));assert.equal(await page.evaluate(()=>pinnedHub.surface.state),'menu');await page.evaluate(()=>pinnedHub.nativeEntries.set('miemie.preset-manager',false));assert.equal(await page.locator(native).count(),0);await page.evaluate(()=>pinnedHub.honeycomb());assert(await page.evaluate(()=>document.querySelector('.miemie-pm').dataset.presentation==='hub'));receipts.push('Native close returns to captured origin; preference off cleans native component; next Honeycomb open resets geometry and uses Hub presentation');
 // Dispose while Native native flight is in progress.
@@ -497,13 +539,13 @@ await page.evaluate(async()=>{const old=__MieMieHub;delete window.__MieMieHub;di
 await page.evaluate(async()=>{window.nextHub=createPinnedHub();window.__MieMieHub=nextHub.hub;dispatchEvent(new CustomEvent('miemie:hub-ready'));await presentationTest.source.settled();await nextHub.honeycomb();});assert.equal(await page.locator(standalone).count(),0);assert.equal(await page.locator('.miemie-pm').count(),1);assert.deepEqual(await page.evaluate(()=>nextHub.warnings),[]);await page.evaluate(async()=>{await presentationTest.source.dispose();await nextHub.dispose();});assert.equal(await page.locator(native).count(),0);assert.equal(await page.locator('[data-preset-manager-surface-splash]').count(),0);receipts.push('Hub re-ready shares one view/controller; final disposal removes all native launcher, styles and animation DOM');await page.close();
 // Touch, safe area, visual viewport and compact screenshots.
 page=await pageAt({width:390,height:844},{hasTouch:true,isMobile:true});await shot(page,'09-mobile-main-390.png');await returnWindow(page);
-const cdp=await page.context().newCDPSession(page);r=await page.locator(standalone).boundingBox();await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:r.x+32,y:r.y+32,id:1}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:30,y:250,id:1}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('miemie_preset_manager_dock_v1')).side),'left');assert.equal(await page.locator('.miemie-pm').isVisible(),false);receipts.push('CDP touch pointer drag docks left without activating panel');
+const cdp=await page.context().newCDPSession(page);r=await page.locator(standalone).boundingBox();await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:r.x+r.width/2,y:r.y+r.height/2,id:1}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:30,y:250,id:1}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('miemie_preset_manager_dock_v1')).side),'left');assert.equal(await page.locator('.miemie-pm').isVisible(),false);receipts.push('CDP touch pointer drag docks left without activating panel');
 await openNative(page);await page.locator('.mm-card[data-id=a]').getByRole('button',{name:'编辑条目',exact:true}).click();editor=page.getByRole('dialog',{name:'编辑条目',exact:true});await editor.getByLabel('标题',{exact:true}).fill('✍️写作-Mobile synthetic edit');await shot(page,'10-mobile-editor-390.png');assert(await hit(editor.getByRole('button',{name:'保存',exact:true})));await editor.getByRole('button',{name:'保存',exact:true}).click();await shot(page,'11-mobile-dirty-390.png');
 for(const size of [{width:320,height:740},{width:390,height:420},{width:844,height:390},{width:844,height:320}]){await page.setViewportSize(size);await page.waitForFunction(()=>{const r=document.querySelector('.miemie-pm').getBoundingClientRect();return r.width<=Math.min(600,innerWidth-20)+1&&r.height<=Math.min(780,innerHeight-20)+1;});const state=await page.evaluate(()=>{const p=document.querySelector('.miemie-pm'),r=p.getBoundingClientRect(),rows=p.querySelector('.mm-scroll');return {overflow:document.documentElement.scrollWidth>innerWidth,width:r.width,height:r.height,list:rows.offsetHeight};});assert.equal(state.overflow,false);assert(state.list>=44);for(const name of ['新增条目','保存修改','重新读取实际状态','关闭预设管理'])assert(await hit(page.getByRole('button',{name,exact:true})),name+' reachable');receipts.push(`${size.width}×${size.height}: clamped window, no overflow, 44px controls + Return reachable`);}
 await page.setViewportSize({width:390,height:420});await page.locator('.mm-card[data-id=a]').getByRole('button',{name:'编辑条目',exact:true}).click();editor=page.getByRole('dialog',{name:'编辑条目',exact:true});await editor.getByLabel('内容',{exact:true}).fill('Synthetic keyboard-height draft');await shot(page,'12-mobile-keyboard-height.png');assert(await hit(editor.getByRole('button',{name:'保存',exact:true})));receipts.push('Keyboard-height editor keeps Save/Cancel reachable without page scale');await editor.getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'关闭预设管理',exact:true}).click();await page.getByRole('dialog',{name:'关闭预设管理',exact:true}).getByRole('button',{name:'是',exact:true}).click();await page.locator('.miemie-pm').waitFor({state:'hidden'});assert(await page.locator(standalone).evaluate(n=>!n.inert&&document.activeElement===n));assert.equal(await page.evaluate(()=>reorderTest.writes),0);receipts.push('Mobile dirty Return confirms discard, completes native close and restores keyboard focus to previously shielded orb');await page.close();
 page=await pageAt({width:390,height:844},{mockViewport:true});await returnWindow(page);await openNative(page);
 await page.evaluate(()=>{const orb=document.querySelector('[data-miemie-preset-manager-native]'),panel=document.querySelector('.miemie-pm');for(const [side,value]of Object.entries({top:32,right:18,bottom:24,left:12})){orb.style.setProperty('--mm-native-safe-'+side,value+'px');panel.style.setProperty('--mm-safe-'+side,value+'px');}Object.assign(mockViewport,{height:340,offsetTop:100});mockViewport.dispatchEvent(new Event('resize'));mockViewport.dispatchEvent(new Event('scroll'));});
-await page.mouse.move(0,0);await page.waitForFunction(()=>document.querySelector('.miemie-pm').offsetHeight===284&&Math.abs(document.querySelector('[data-miemie-preset-manager-native]').getBoundingClientRect().width-64)<.1);const vv=await page.evaluate(()=>{const p=document.querySelector('.miemie-pm').getBoundingClientRect(),o=document.querySelector('[data-miemie-preset-manager-native]').getBoundingClientRect();return {panel:[p.left,p.top,p.width,p.height],orb:{left:o.left,top:o.top,right:o.right,bottom:o.bottom}};});assert.deepEqual(vv.panel,[12,132,360,284]);assert(Math.abs(vv.orb.top-264)<.1);assert(vv.orb.left>=11&&vv.orb.right<=373&&vv.orb.top>=131&&vv.orb.bottom<=417,JSON.stringify(vv));receipts.push('Native orb and actual panel both clamp safe-area and panned/reduced visualViewport; resize and scroll cancel old flights');await page.close();
+await page.mouse.move(0,0);await page.waitForFunction(()=>document.querySelector('.miemie-pm').offsetHeight===284&&Math.abs(document.querySelector('[data-miemie-preset-manager-native]').getBoundingClientRect().width-51.2)<.1);const vv=await page.evaluate(()=>{const p=document.querySelector('.miemie-pm').getBoundingClientRect(),o=document.querySelector('[data-miemie-preset-manager-native]').getBoundingClientRect();return {panel:[p.left,p.top,p.width,p.height],orb:{left:o.left,top:o.top,right:o.right,bottom:o.bottom}};});assert.deepEqual(vv.panel,[12,132,360,284]);assert(Math.abs(vv.orb.top-(132+.6*(284-51.2)))<.1);assert(vv.orb.left>=11&&vv.orb.right<=373&&vv.orb.top>=131&&vv.orb.bottom<=417,JSON.stringify(vv));receipts.push('Native orb and actual panel both clamp safe-area and panned/reduced visualViewport; resize and scroll cancel old flights');await page.close();
 page=await pageAt({width:1512,height:859},{reducedMotion:'reduce'});await returnWindow(page);await page.evaluate(()=>{window.animationCount=0;const a=Element.prototype.animate;Element.prototype.animate=function(...args){animationCount++;return a.apply(this,args);};});await openNative(page);assert.equal(await page.evaluate(()=>animationCount),0);await returnWindow(page);assert.equal(await page.evaluate(()=>animationCount),0);receipts.push('Reduced motion skips all window/hero animation and retains open/close/focus lifecycle');
 await page.evaluate(async()=>{await presentationTest.source.dispose();window.isolatedOpenCount=0;window.isolated=presentationTest.isolatedLauncher(()=>isolatedOpenCount++);});await page.evaluate(()=>{isolated.dispose();dispatchEvent(new Event('resize'));dispatchEvent(new Event('orientationchange'));});assert.equal(await page.locator(native).count(),0);assert.equal(await page.locator('style').filter({hasText:'--mm-native-motion-open'}).count(),0);receipts.push('Dispose removes owned launcher/styles and viewport listeners; no animation residue on later resize');await page.close();
 // Drag screenshot comes from the unchanged rAF/local reorder flow in production UI.

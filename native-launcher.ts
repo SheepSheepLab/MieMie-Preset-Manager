@@ -6,7 +6,7 @@ import { createNativeFloatingPresentation, type NativeBounds, type NativePresent
 import { PRESET_MANAGER_DOCK_KEY, PRESET_MANAGER_PRODUCT } from './product-identity';
 import { nativeLauncherStyles } from './presentation-styles';
 import { createIcon } from './icons';
-import { createLauncherAppearance, LAUNCHER_HOLD_MS, type LauncherAppearance } from './launcher-appearance';
+import { createLauncherAppearance, LAUNCHER_BASE_SIZE, LAUNCHER_HOLD_MS, type LauncherAppearance } from './launcher-appearance';
 import { raiseNativeWindow, releaseNativeWindow } from './window-layer';
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const peekDistance = (size: number) => Math.min(12, size * .18);
@@ -45,9 +45,9 @@ export function createPresetManagerNativeLauncher({ host, icon, mode = 'standalo
       shape.setAttribute('aria-hidden', 'true');
       shape.setAttribute('hidden', '');
       shape.innerHTML = `<defs><linearGradient id="${wash}" y1="0" y2="0">
-        <stop offset="0" stop-color="#72549f" stop-opacity=".04"/>
-        <stop offset=".62" stop-color="#9576c9" stop-opacity=".17"/>
-        <stop offset="1" stop-color="#c7adf4" stop-opacity=".38"/>
+        <stop offset="0" stop-color="#8d70b7" stop-opacity=".04"/>
+        <stop offset=".62" stop-color="#af92db" stop-opacity=".17"/>
+        <stop offset="1" stop-color="#dfc7ff" stop-opacity=".38"/>
         </linearGradient></defs><path fill="url(#${wash})"/>`;
       pullArt = {shape, gradient: shape.querySelector('linearGradient')!, curve: shape.querySelector('path')!};
       orb.before(shape);
@@ -66,16 +66,14 @@ export function createPresetManagerNativeLauncher({ host, icon, mode = 'standalo
   };
   let drag: Drag | null = null, suppress = false, disposed = false, queue: Promise<unknown> = Promise.resolve();
   let pullReturn: Animation | null = null, orbReturn: Animation | null = null, peekTimer = 0;
-  let pending: { opening:boolean; task:Promise<boolean> } | null = null, activePanel:HTMLElement | null = null, followFrame = 0;
-  const raf = host.requestAnimationFrame?.bind(host) || ((fn:FrameRequestCallback) => host.setTimeout(fn,16));
-  const caf = host.cancelAnimationFrame?.bind(host) || host.clearTimeout.bind(host);
+  let pending: { opening:boolean; task:Promise<boolean> } | null = null, activePanel:HTMLElement | null = null;
   const presentation = createNativeFloatingPresentation(host,orb,bounds);
   let epoch=0,ownedPanel:HTMLElement|null=null,savedStyles:[string,string,string][]=[];
   const ownedFields=['position','left','top','right','bottom','transform','width','height','max-height','transform-origin'];
   function retain(panel:HTMLElement){if(ownedPanel===panel)return;ownedPanel=panel;savedStyles=ownedFields.map(k=>[k,panel.style.getPropertyValue?.(k)||'',panel.style.getPropertyPriority?.(k)||'']);}
   function release(){
     ++epoch;pending=null;queue=Promise.resolve();resetGesture();
-    presentation.release();if(followFrame)caf(followFrame);followFrame=0;
+    presentation.release();
     if(ownedPanel){ownedPanel.hidden=true;ownedPanel.inert=true;ownedPanel.dataset.surfaceState='closed';releaseNativeWindow(ownedPanel,orb);for(const[k,v,p]of savedStyles){if(v)ownedPanel.style.setProperty(k,v,p);else ownedPanel.style.removeProperty(k);}}
     ownedPanel=null;savedStyles=[];activePanel=null;place();
   }
@@ -91,7 +89,7 @@ export function createPresetManagerNativeLauncher({ host, icon, mode = 'standalo
     const {left: x, top: y, width, height} = viewport(), css = host.getComputedStyle(orb);
     const safe = (side:string) => Math.max(10,parseFloat(css.getPropertyValue(`--mm-native-safe-${side}`)) || 0);
     const left = x+safe('left'), top = y+safe('top');
-    const size = Math.max(1,Math.min(64 * appearance.get().size / 100,width-safe('left')-safe('right'),height-safe('top')-safe('bottom')));
+    const size = Math.max(1,Math.min(LAUNCHER_BASE_SIZE * appearance.get().size / 100,width-safe('left')-safe('right'),height-safe('top')-safe('bottom')));
     return { left,top,size,right:Math.max(left,x+width-safe('right')-size),bottom:Math.max(top,y+height-safe('bottom')-size) };
   }
   function dockPosition(b: NativeBounds, tucked: boolean) {
@@ -121,8 +119,6 @@ export function createPresetManagerNativeLauncher({ host, icon, mode = 'standalo
       orb.removeAttribute('aria-description');
     }
   }
-  function follow() { if (!followFrame) followFrame = raf(() => { followFrame = 0; presentation.follow(); }); }
-  function settlePosition() { if (followFrame) caf(followFrame); followFrame = 0; presentation.follow(); }
   function cancelPointer() {
     const old = drag; drag = null;
     if (old) {
@@ -144,13 +140,12 @@ export function createPresetManagerNativeLauncher({ host, icon, mode = 'standalo
     pullArt?.shape.removeAttribute('data-ready');
   }
   function resetGesture() { cancelPointer(); clearPull(); clearPeek(); delete orb.dataset.pmHover; suppress = true; }
-  function resize() { resetGesture(); presentation.cancel(); place(); presentation.follow(); }
-  const unsubscribeAppearance = appearance.subscribe(() => { resetGesture(); place(); if (activePanel?.dataset.surfaceState === 'open') settlePosition(); });
+  function resize() { resetGesture(); presentation.cancel(); place(); presentation.fitViewport(); }
+  const unsubscribeAppearance = appearance.subscribe(() => { resetGesture(); place(); });
   function openFromOrb() { return Promise.resolve().then(() => !disposed && open()).catch(onError); }
   function moveTo(gesture: Drag, x: number, y: number) {
     gesture.leftNow = x; gesture.topNow = y;
     Object.assign(orb.style, {left:`${x}px`, top:`${y}px`});
-    follow();
   }
   function moveGrabbed(gesture: Drag, x: number, y: number) {
     const v = gesture.view, radius = gesture.bounds.size / 2;
@@ -245,9 +240,9 @@ export function createPresetManagerNativeLauncher({ host, icon, mode = 'standalo
       dock = {side:old.leftNow+b.size/2<old.view.left+old.view.width/2?'left':'right',ratio:clamp((old.topNow-b.top)/Math.max(1,b.bottom-b.top),0,1)};
       try { host.localStorage.setItem(PRESET_MANAGER_DOCK_KEY,JSON.stringify(dock)); } catch { /* Memory-only Dock fallback. */ }
     }
-    if (suppress) { place(); if (old.mode !== 'pull' && old.mode !== 'hold') settlePosition(); }
+    if (suppress) place();
   }
-  function abort(e:PointerEvent) { if (!drag || drag.id !== e.pointerId) return; resetGesture(); place(); settlePosition(); }
+  function abort(e:PointerEvent) { if (!drag || drag.id !== e.pointerId) return; resetGesture(); place(); }
   function enter(e:PointerEvent) { if (appearance.get().tucked && !activePanel && e.pointerType === 'mouse') orb.dataset.pmHover = ''; }
   function leave(e:PointerEvent) { if (e.pointerType === 'mouse') delete orb.dataset.pmHover; }
   function contextMenu(e:Event) { if (appearance.get().tucked) e.preventDefault(); }
@@ -279,15 +274,13 @@ export function createPresetManagerNativeLauncher({ host, icon, mode = 'standalo
         return true;
       }
       if (!opening && panel.hidden) return true;
-      retain(panel); activePanel = panel; panel.hidden = false; panel.inert = true; panel.dataset.surfaceState = opening?'opening':'closing';
+      retain(panel); activePanel = panel;
+      // Read the dock bounds before revealing the list at its old dimensions.
       if (opening) { cancelOrbReturn(); clearPeek(); delete orb.dataset.pmHover; place(); }
+      panel.hidden = false; panel.inert = true; panel.dataset.surfaceState = opening?'opening':'closing';
       if (opening) raiseNativeWindow(panel,orb);
       const returnDock = !opening && appearance.get().tucked ? dockPosition(bounds(),true) : undefined;
-      if (returnDock) {
-        resetGesture();
-        if (followFrame) caf(followFrame);
-        followFrame = 0;
-      }
+      if (returnDock) resetGesture();
       try { await presentation.run(panel,opening,returnDock); }
       catch (error) { presentation.cancel(); onError(error); }
       if (!valid()) return false;
@@ -309,7 +302,7 @@ export function createPresetManagerNativeLauncher({ host, icon, mode = 'standalo
     highlight() { if (!disposed) { orb.inert = false; orb.focus({preventScroll:true}); } },
     show:(panel,current) => transition(panel,true,current), close:(panel,current) => transition(panel,false,current), release,
     dispose() {
-      if (disposed) return; release(); disposed = true; cancelPointer(); presentation.dispose(); if (followFrame) caf(followFrame); followFrame = 0;
+      if (disposed) return; release(); disposed = true; cancelPointer(); presentation.dispose();
       // Only this handle's owned transitions may change hidden/inert.
       if (activePanel) { activePanel.hidden = true; activePanel.inert = true; }
       for (const [name,fn] of Object.entries(listeners)) orb.removeEventListener(name,fn);

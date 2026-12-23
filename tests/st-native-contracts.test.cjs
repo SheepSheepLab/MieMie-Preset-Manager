@@ -16,6 +16,47 @@ test.describe('Version-pinned native contract snippets with mocked dependencies'
 for (const baseline of fixtures.baselines) {
   const label = `[native snippets ${baseline.id}; mocked host]`;
   const is18 = baseline.version.startsWith('1.18.');
+  test(`${label} imports an old preset under a long valid Chinese filename without rewriting its source`, options, async t => {
+    const f = await nativeHost(baseline), adapter = await createSTAdapter(f.host), controller = createController(adapter);
+    t.after(() => { controller.dispose(); f.cleanup(); });
+    const name = '预'.repeat(61), before = copy(f.records.get('A'));
+    const old = { main_prompt: '旧正文', nsfw_prompt: '旧辅助', temperature: 0.4,
+      extensions: { plugin: { keep: true } }, future_top: { keep: ['旧设置'] } };
+    await controller.refresh();
+    await controller.importText(`${name}.json`, JSON.stringify(old));
+    assert.equal(controller.state.error, '');
+    assert.equal(controller.state.snapshot.name, name);
+    const saved = f.records.get(name);
+    assert.equal(saved.prompts.find(entry => entry.identifier === 'main').content, old.main_prompt);
+    assert.equal(saved.prompts.find(entry => entry.identifier === 'nsfw').content, old.nsfw_prompt);
+    assert.ok(saved.prompt_order.find(entry => entry.character_id === 100001).order.some(entry => entry.identifier === 'main'));
+    assert.deepEqual(saved.extensions, old.extensions);
+    assert.deepEqual(saved.future_top, old.future_top);
+    assert.equal(saved.main_prompt, undefined);
+    assert.deepEqual(f.records.get('A'), before);
+    const saves = f.controls.http.filter(request => request.pathname === '/api/presets/save').length;
+    await controller.importText('Invalid.json', JSON.stringify({ ...old, prompts: 'broken' }));
+    assert.match(controller.state.error, /已损坏/);
+    assert.equal(f.controls.http.filter(request => request.pathname === '/api/presets/save').length, saves);
+  });
+  test(`${label} keeps missing or empty ordering intact in the saved raw preset, including independent groups and fields`, options, async t => {
+    const f = await nativeHost(baseline), adapter = await createSTAdapter(f.host), controller = createController(adapter);
+    t.after(() => { controller.dispose(); f.cleanup(); });
+    const raw = copy(f.records.get('A'));
+    const alternate = raw.prompt_order[0];
+    await controller.refresh();
+    await controller.importText('Missing Order.json', JSON.stringify({ ...raw, prompt_order: [alternate] }));
+    assert.equal(controller.state.error, '');
+    const missing = f.records.get('Missing Order');
+    assert.deepEqual(missing.prompt_order[0], alternate);
+    assert.deepEqual(missing,{...raw,prompt_order:[alternate]});
+    await controller.importText('Empty Order.json', JSON.stringify({ ...raw, prompt_order: [alternate, { character_id: 100001,
+      order: [], future_group: { keep: true } }] }));
+    assert.equal(controller.state.error, '');
+    const empty = f.records.get('Empty Order').prompt_order.find(entry => entry.character_id === 100001);
+    assert.deepEqual(empty.order, []);
+    assert.deepEqual(empty.future_group, { keep: true });
+  });
   test(`${label} new preset reads the shipped Default regardless of the selected or edited Default preset`, options, async t => {
     const f = await nativeHost(baseline), adapter = await createSTAdapter(f.host), controller = createController(adapter);
     t.after(() => { controller.dispose(); f.cleanup(); });
@@ -38,10 +79,14 @@ for (const baseline of fixtures.baselines) {
     f.controls.defaultAvailable = false;
     const saved = f.controls.http.filter(r => r.pathname === '/api/presets/save').length;
     await controller.newPreset('Missing template');
-    assert.match(controller.state.error, /未提供原始 Default 模板/);
-    assert.equal(f.controls.http.filter(r => r.pathname === '/api/presets/save').length, saved);
+    assert.equal(controller.state.error, '');
+    const fallback=f.records.get('Missing template');
+    assert.deepEqual(fallback.prompts,stock.prompts);
+    assert.equal(fallback.proxy_password,stock.proxy_password);
+    assert.equal(fallback.bind_preset_to_connection,true);
+    assert.equal(f.controls.http.filter(r => r.pathname === '/api/presets/save').length, saved+1);
   });
-  test(`${label} opening and manual reload restore the disk preset without saving native edits`, options, async t => {
+  test(`${label} opening preserves native edits and only manual reload applies the saved preset`, options, async t => {
     const f = await nativeHost(baseline), adapter = await createSTAdapter(f.host), controller = createController(adapter);
     t.after(() => { controller.dispose(); f.cleanup(); });
     const saved = copy(f.records.get('A'));
@@ -52,6 +97,10 @@ for (const baseline of fixtures.baselines) {
     assert.equal(f.live.prompts[1].content, 'unsaved native edit');
     assert.equal(f.controls.changes.length, selections);
     await controller.prepareOpen();
+    assert.equal(f.live.prompts[1].content, 'unsaved native edit');
+    assert.equal(f.controls.changes.length, selections);
+    assert.deepEqual(controller.loadedPreview().raw, saved);
+    await controller.reload();
     assert.equal(controller.state.error, '');
     assert.equal(f.live.prompts[1].content, saved.prompts[1].content);
     assert.deepEqual(controller.state.snapshot.raw, saved);
@@ -221,16 +270,17 @@ for (const baseline of fixtures.baselines) {
     await assert.rejects(adapter.read(), /未保存修改/);
   });
 
-  test(`${label} timeout/dispose release subscriptions even while native BEFORE is pending`, options, async t => {
-    for (const mode of ['timeout', 'dispose']) {
-      const f = await nativeHost(baseline, { timeoutMs: mode === 'timeout' ? 35 : 1000 });
+  test(`${label} abort/dispose release subscriptions even while native BEFORE is pending`, options, async t => {
+    for (const mode of ['abort', 'dispose']) {
+      const f = await nativeHost(baseline);
       const adapter = await createSTAdapter(f.host), gate = f.gate('before');
       t.after(() => { gate.release(); adapter.dispose(); f.cleanup(); });
       const subscriptions = f.events.count('changed');
-      const pending = adapter.select('B', await adapter.read());
-      const rejected = assert.rejects(pending, mode === 'timeout' ? /超时/ : /停用/);
+      const caller = new AbortController();
+      const pending = adapter.select('B', await adapter.read(), () => !caller.signal.aborted, { signal: caller.signal, isCurrent: () => !caller.signal.aborted });
+      const rejected = assert.rejects(pending, mode === 'abort' ? /cancelled by player/ : /停用/);
       await gate.entered;
-      if (mode === 'dispose') adapter.dispose();
+      if (mode === 'dispose') adapter.dispose(); else caller.abort(new Error('cancelled by player'));
       await rejected;
       assert.equal(f.events.count('changed'), mode === 'dispose' ? 0 : subscriptions);
       assert.equal(f.controls.activeTimers.size, 0);
@@ -260,9 +310,9 @@ for (const baseline of fixtures.baselines) {
       }
     });
 
-    test(`${label} PRESET_CHANGED alone cannot trap timeout/dispose in a later native listener`, options, async t => {
-      for (const mode of ['timeout', 'dispose']) {
-        const f = await nativeHost(baseline, { timeoutMs: mode === 'timeout' ? 35 : 1000 });
+    test(`${label} PRESET_CHANGED alone cannot trap abort/dispose in a later native listener`, options, async t => {
+      for (const mode of ['abort', 'dispose']) {
+        const f = await nativeHost(baseline);
         const adapter = await createSTAdapter(f.host), entered = deferred(), release = deferred();
         let tailListener;
         // Register after the adapter's completion listener, while native application is beginning.
@@ -273,13 +323,14 @@ for (const baseline of fixtures.baselines) {
         t.after(() => { release.resolve(); adapter.dispose(); f.cleanup(); });
         const permanent = f.events.count('changed');
         let settled = false;
-        const pending = adapter.select('B', await adapter.read());
+        const caller = new AbortController();
+      const pending = adapter.select('B', await adapter.read(), () => !caller.signal.aborted, { signal: caller.signal, isCurrent: () => !caller.signal.aborted });
         pending.then(() => { settled = true; }, () => { settled = true; });
-        const rejected = assert.rejects(pending, mode === 'timeout' ? /超时/ : /停用/);
+        const rejected = assert.rejects(pending, mode === 'abort' ? /cancelled by player/ : /停用/);
         await entered.promise;
         assert.equal(settled, false);
         assert(f.events.history.some(item => item.event === 'changed' && item.payload.name === 'B'));
-        if (mode === 'dispose') adapter.dispose();
+        if (mode === 'dispose') adapter.dispose(); else caller.abort(new Error('cancelled by player'));
         await rejected;
         assert.equal(f.controls.activeTimers.size, 0);
         assert.equal(f.events.count('changed'), mode === 'dispose' ? 1 : permanent + 1, 'only fixture tail listener may remain beyond permanent subscriptions');

@@ -9,7 +9,7 @@ test('only emoji prefixes form groups across supported title formats', () => {
   const unclassified = [
     '普通标题', 'Post-History Instructions', 'post-history', '【文风】正文',
     '文风_正文', '写作📕-正文', '2027-版本', '#2-正文', '★文风-正文', '📕文风_正文',
-    '📕【文风】正文', '【📕文风】', '📕' + '文'.repeat(24) + ':正文',
+    '📕【文风】正文', '【📕文风】',
   ];
   for (const name of unclassified) assert.equal(m.categoriesFor([prompt('a', name)]).get('a'), '未分类', name);
   const grouped = ['【📕文风】正文', '[📕文风]正文', '「📕文风」正文', '『📕文风』正文', '★【📕文风】正文',
@@ -17,6 +17,18 @@ test('only emoji prefixes form groups across supported title formats', () => {
   for (const name of grouped) assert.equal(m.categoriesFor([prompt('a', name)]).get('a'), '📕文风', name);
   for (const prefix of ['🧷卡原生思维链', '🧑‍💻界面', '🇨🇳语言', '1️⃣步骤', '#️⃣章节', '▫️说明']) {
     assert.equal(m.categoriesFor([prompt('a', prefix + '-正文')]).get('a'), prefix);
+  }
+});
+test('long emoji categories preserve both their full title and migration destination', () => {
+  for (const tag of ['📕' + '文'.repeat(24), '🇨🇳' + '语言'.repeat(96), '🧑‍💻' + '界面'.repeat(512)]) {
+    for (const name of [tag + ':正文', '【' + tag + '】正文', tag + '   - 正文']) {
+      const r = raw();
+      r.prompts[0].name = name;
+      const before = structuredClone(r);
+      assert.equal(m.categoriesFor(r.prompts).get('a'), tag);
+      assert.equal(migration.insertionCategories(r,1)[0].name, tag);
+      assert.deepEqual(r, before);
+    }
   }
 });
 test('deleting another definition leaves singleton category intact',()=>{const r=raw();r.prompts.push(prompt('c','📕文风:其他'));const next=m.deletePrompt(r,'c',1);assert.equal(m.categoriesFor(next.prompts).get('a'),'📕文风');assert(!next.prompts.some(p=>p.identifier==='c'));});

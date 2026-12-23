@@ -19,6 +19,7 @@ async function bindingNativeHost(version) {
   f.events.count = key => emitter.events[key]?.length || 0; f.events.emit = emitter.emit.bind(emitter);
   const existing = f.host.SillyTavern.getContext();
   Object.assign(existing.eventTypes, { CHAT_CHANGED: 'chat', CHAT_RENAMED: 'chat-renamed', PRESET_RENAMED_BEFORE: 'rename-before',
+    CHAT_COMPLETION_PROMPT_READY: 'completion-prompt', GENERATE_AFTER_DATA: 'after-data',
     GENERATION_STARTED: 'start', GENERATION_AFTER_COMMANDS: 'commands', CHAT_COMPLETION_SETTINGS_READY: 'request', GENERATION_ENDED: 'end', GENERATION_STOPPED: 'stopped' });
   const files = new Map(), metadata = new Map();
   const key = (kind, filename) => kind + ':' + filename;
@@ -30,7 +31,8 @@ async function bindingNativeHost(version) {
   const globals = { unrelated_extension: { preserved: true } };
   let diskGlobals = copy(globals), metadataGate = null, globalGate = null;
   const faults = { chatMismatch: false, globalMismatch: false, globalSave: false, chatSave: false, chatRead: false, globalRead: false };
-  const controls = { ...f.controls, metadataSaved: [], settingsSaved: 0, sent: [], generationStreaming: false, prepareGate: null };
+  const controls = { ...f.controls, metadataSaved: [], settingsSaved: 0, sent: [], generationStreaming: false, prepareGate: null,
+    resumedNativeGeneration: [], activatedSendButtons: 0 };
   function chatContext() {
     return { ...existing, characterId: current.kind === 'single' ? 0 : undefined,
       groupId: current.kind === 'group' ? 'group-1' : null, chatId: current.kind === 'none' ? undefined : current.filename,
@@ -45,6 +47,7 @@ async function bindingNativeHost(version) {
         })();
       },
       stopGeneration: () => generation.stopGeneration(),
+      activateSendButtons: () => { controls.activatedSendButtons++; },
     };
   }
   f.host.SillyTavern.getContext = chatContext;
@@ -105,14 +108,19 @@ async function bindingNativeHost(version) {
       controls.sent.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ synthetic: true }) };
     },
     streamingFixture: () => controls.generationStreaming,
+    afterCommandsFixture: () => controls.resumedNativeGeneration.push(key(current.kind, current.filename)),
+    promptFixture: () => controls.nativePrompt,
   });
   const code = 'let abortController = new AbortController(); let generation_started;\n' +
     ['stopGeneration', 'sendGenerationRequest', 'sendStreamingRequest'].map(n => baseline.snippets[n].text.replace(/^export /, '')).join('\n') + '\n' +
     baseline.snippets.sendOpenAIRequest.text + '\n' +
     groupPrefix + '\n throwIfAborted(); return await sendGenerationRequest(type, {prompt: []});\n}\n' +
-    prefix + '\n if(selected_group) return await generateGroupWrapper(false,type,{signal:abortController.signal});' +
+    prefix + '\n afterCommandsFixture();' +
+    '\n if(selected_group) return await generateGroupWrapper(false,type,{signal:abortController.signal});' +
+    '\n const data={prompt: promptFixture() ?? []};' +
+    '\n if(promptFixture()){ await eventSource.emit(event_types.CHAT_COMPLETION_PROMPT_READY,{chat:data.prompt,dryRun}); await eventSource.emit(event_types.GENERATE_AFTER_DATA,data,dryRun); }' +
     '\n if(streamingFixture()){ streamingProcessor={abortController:new AbortController(),onStopStreaming(){this.abortController.abort();}}; return await sendStreamingRequest(type,{prompt: []}); }' +
-    '\n return await sendGenerationRequest(type,{prompt: []});\n}';
+    '\n return await sendGenerationRequest(type,data);\n}';
   vm.runInContext(code, generation);
   return { ...f, baseline, emitter, metadata, files, globals, faults, controls, generation,
     current: () => ({ ...current }),

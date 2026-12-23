@@ -105,27 +105,35 @@ test('The opt-in status and affinity engines compose with encoded replies throug
   const stored = new Map();
   const custom = '只列出变化。\n每项单独一行。';
   let activeRule = custom;
-  let useToolReply = false;
+  let replyMode = 'plain';
   const affinityTemplate = '<affinity_format><affinity>\n【本回合变动】\n规则\n***\n💞好感: 0｜🤝信任: 0｜🔗关系: 路人\n</affinity></affinity_format>';
-  const raw = assistant('当前位置: 【火影楼】').mes + '\n<affinity>\n阿岚｜好感+3｜信任+1\n</affinity>';
+  const story = '<story_scene>正文</story_scene>';
+  const tail = '\n' + wrap('当前位置: 【火影楼】') + '\n<affinity>\n阿岚｜好感+3｜信任+1\n</affinity>';
   const host = {
     SillyTavern: { getContext: () => context }, location: { href: 'http://localhost/' }, setTimeout, clearTimeout,
     localStorage: { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value) },
     fetch: async (_url, init) => {
       const req = JSON.parse(init.body);
-      const template = decodeUnicode(req.messages[1].content);
+      const requestMessages = replyMode === 'plain' ? req.messages : JSON.parse(req.messages.at(-1).content).messages;
+      const template = decodeUnicode(requestMessages[1].content);
       assert(template.includes(wrap(activeRule)));
       assert(template.indexOf('🪪等级') < template.indexOf('<status>'));
       if (activeRule === custom) assert(!template.includes(rule));
       assert(!template.includes('💞好感: 0'));
-      assert.equal(decodeUnicode(req.messages[2].content), chat[0].mes);
-      const content = encodeUnicode(raw);
-      if (!useToolReply) return Response.json({ choices: [{ message: { content } }] });
-      assert.equal(req.tools[0].function.name, 'deliver_reply');
-      assert.match(decodeUnicode(req.messages[1].content), /<status_format>/);
-      assert.match(req.messages[0].content, /deliver_reply/);
-      return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{ type: 'function',
-        function: { name: 'deliver_reply', arguments: JSON.stringify({ text: content }) } }] } }] });
+      assert.equal(decodeUnicode(requestMessages[2].content), chat[0].mes);
+      const content = encodeUnicode(story + tail);
+      if (replyMode === 'plain') return Response.json({ choices: [{ message: { content } }] });
+      assert.equal(req.messages.at(-1).role, 'tool');
+      const inputCall = req.messages.at(-2).tool_calls[0];
+      assert.equal(inputCall.function.name, 'MieMie_reply');
+      assert.equal(req.messages.at(-1).tool_call_id, inputCall.id);
+      assert.equal(req.tools[0].function.name, 'MieMie_reply');
+      assert.match(template, /<status_format>/);
+      const returnedParts = replyMode === 'single' ? [['MieMie_reply', content]] :
+        [['MieMie_think', ''], ['MieMie_story', encodeUnicode(story)], ['MieMie_status', encodeUnicode(tail)]];
+      const tool_calls = returnedParts.map(([name, text]) => ({ type: 'function',
+        function: { name, arguments: JSON.stringify({ text }) } }));
+      return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls } }] });
     },
   };
   const tools = createPresetTools(host);
@@ -152,9 +160,20 @@ test('The opt-in status and affinity engines compose with encoded replies throug
   reopened.setSettings({ statusPrompt: ' \n ' });
   activeRule = rule;
   assert.equal(await send(), result);
-  assert.deepEqual([...stored.values()].map(JSON.parse), [{ '测试预设': { input: 'unicode', reply: 'encoded', status: true, affinity: true, tagIsolation: true } }]);
-  useToolReply = true;
+  assert.deepEqual([...stored.values()].map(JSON.parse), [{ '测试预设': { input: 'unicode', reply: 'encoded', status: true, affinity: true, tagIsolation: false } }]);
+  replyMode = 'single';
   reopened.setSettings({ toolReply: true });
   assert.equal(await send(), result);
+  replyMode = 'multi';
+  reopened.setSettings({ splitToolReply: true });
+  assert.equal(await send(), result);
   reopened.dispose();
+});
+
+test('long status titles keep their identity and unchanged sibling values', () => {
+  const title = '角色在此章节的完整状态名称'.repeat(12);
+  const original = title + '：旧值\n装备：木剑';
+  const exchange = prepareStatus(messages(original), [assistant(original)], undefined, assert.fail);
+  assert.ok(exchange);
+  assert.equal(exchange.finish(assistant(title + '：新值').mes), assistant(original.replace('旧值', '新值')).mes);
 });

@@ -10,13 +10,12 @@ type Range = { start: number; end: number };
 
 const block = /<affinity\s*>([\s\S]*?)<\/affinity\s*>/gi;
 const template = /<affinity_format>([\s\S]*?)<\/affinity_format>/gi;
-const row = /^(?:[-*]\s+)?(.+?)\s*💞好感(?:度)?\s*[:：]\s*([+\-−]?\d+)\s*[｜|]\s*(🤝信任(?:度)?|🔶AT力场)\s*[:：]\s*([+\-−]?\d+)(%?)\s*[｜|]\s*🔗关系\s*[:：]\s*(.+)$/u;
-const deltaRow = /^(.+?)\s*[｜|]\s*好感(?:度)?\s*([+\-−]\d+)\s*[｜|]\s*(信任(?:度)?|AT(?:力场)?)\s*([+\-−]\d+)(%?)(?:\s*[｜|]\s*关系\s*[=＝]\s*(.+?))?$/iu;
-const legacyDelta = /^(.+?)\s*[(（]\s*好感(?:度)?\s*([+\-−]\d+)\s*[/／]\s*(信任(?:度)?|AT(?:力场)?)\s*([+\-−]\d+)(%?)(?:\s*[/／]\s*关系\s*[=＝→]\s*(.+?))?\s*[)）]$/iu;
+const row = /^(?:[-*]\s+)?(.+?)💞好感(?:度)?\s*[:：]\s*([+\-−]?\d+)\s*[｜|]\s*(🤝信任(?:度)?|🔶AT力场)\s*[:：]\s*([+\-−]?\d+)(%?)\s*[｜|]\s*🔗关系\s*[:：]\s*(.+)$/u;
+const deltaRow = /^(.+?)[｜|]\s*好感(?:度)?\s*([+\-−]\d+)\s*[｜|]\s*(信任(?:度)?|AT(?:力场)?)\s*([+\-−]\d+)(%?)(?:\s*[｜|]\s*关系\s*[=＝]\s*(.+?))?$/iu;
+const legacyDelta = /^(.+?)[(（]\s*好感(?:度)?\s*([+\-−]\d+)\s*[/／]\s*(信任(?:度)?|AT(?:力场)?)\s*([+\-−]\d+)(%?)(?:\s*[/／]\s*关系\s*[=＝→]\s*(.+?))?\s*[)）]$/iu;
 const placeholder = /^(?:无|无名氏?|匿名|龙套|路人[甲乙丙丁]?|npc|某人)$/iu;
 const heading = /^【本回合变动】\s*$/u;
-const safeLabel = (value: string, limit: number) => value === value.trim() && value.length > 0 &&
-  value.length <= limit && !/[<>\[\]｜|\u0000-\u001f\u007f]/u.test(value);
+const safeLabel = (value: string) => value.length > 0 && !/[<>\[\]｜|\u0000-\u001f\u007f]/u.test(value);
 const signedNumber = (value: string) => Number(value.replace('−', '-'));
 const maskComments = (text: string) => text.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\r\n]/g, ' '));
 
@@ -33,8 +32,8 @@ function dividers(body: string) {
 }
 
 function nameFor(text: string, directed: boolean): string | undefined {
-  const names = text.trim().split(/\s*→\s*/u);
-  if (names.length !== (directed ? 2 : 1) || names.some(name => !safeLabel(name, 80) || placeholder.test(name)) ||
+  const names = text.split('→').map(part => part.trim());
+  if (names.length !== (directed ? 2 : 1) || names.some(name => !safeLabel(name) || placeholder.test(name)) ||
       (directed && names[0] === names[1])) return;
   return names.join('→');
 }

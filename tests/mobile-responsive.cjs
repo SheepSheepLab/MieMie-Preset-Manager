@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require(process.argv[2] ? path.join(path.resolve(process.argv[2]), 'playwright') : 'playwright');
 const root = path.resolve(__dirname, '..');
-const evidence = path.join(root, 'evidence');
+const evidence = process.env.MPM_SHOTS || path.join(root, 'evidence');
 const previewPath = path.join(root, 'delivery', 'preview.js');
 const previewUrl = pathToFileURL(path.join(root, 'delivery', 'preview.html')).href;
 const receipts = [];
@@ -203,21 +203,35 @@ async function checkLayout(page, viewport) {
       await tools.waitFor();
       await page.locator('.mm-preset-tools-layer .mm-parameter-morph-shell').waitFor({ state: 'detached' });
       await hitVisible(tools.getByRole('button', { name: '返回', exact: true }), viewport);
-      assert.equal(await tools.getByRole('switch', { name: '发送消息转拼音', exact: true }).isDisabled(), true);
+      assert.equal(await tools.getByRole('switch', { name: '通知中心', exact: true }).count(), 0);
+      assert.deepEqual(await tools.locator('.mm-tools-group').first().locator(':scope > .mm-tool-feature h5').evaluateAll(
+        labels => labels.map(label => label.textContent)), ['发送格式', '自动重试与防截断', '防路由', '工具调用回复', '标签隔离', '低思考模式']);
+      assert.equal(await tools.getByRole('switch', { name: '允许与其他工具共用', includeHidden: true }).count(), 0);
+      assert.equal(await tools.getByRole('heading', { name: '回复与连接', exact: true }).count(), 0);
+      assert.equal(await tools.getByRole('switch', { name: '记录连接详情' }).count(), 0);
+      const format = tools.getByRole('group', { name: '发送格式', exact: true });
+      assert.equal(await format.getByRole('radio', { name: '原文', exact: true }).isChecked(), true);
+      assert.equal(await format.getByRole('radio', { name: '拼音', exact: true }).isDisabled(), true);
+      assert.equal(await format.getByRole('radio', { name: 'Unicode 转义', exact: true }).isDisabled(), true);
       const sameCard = await tools.locator('section.mm-launcher-card').evaluateAll(cards => cards.some(card =>
-        card.querySelector('[aria-label="发送消息转拼音"]') && card.querySelector('[aria-label="上下文 Unicode 转义"]') &&
+        card.querySelector('[aria-label="发送格式"]') &&
         card.querySelector('[aria-label="工具调用回复"]')));
       assert.equal(sameCard, true);
       assert.equal(await tools.getByRole('switch', { name: '工具调用回复', exact: true }).getAttribute('aria-checked'), 'false');
       assert.equal(await tools.locator('section.mm-launcher-card').evaluateAll(cards => cards.some(card =>
         card.querySelector('[aria-label="好感度引擎"]') && card.querySelector('[aria-label="状态栏引擎"]') &&
-        !card.querySelector('[aria-label="发送消息转拼音"]'))), true);
+        !card.querySelector('[aria-label="发送格式"]'))), true);
       assert.equal(await tools.getByRole('switch', { name: '状态栏引擎', exact: true }).getAttribute('aria-checked'), 'false');
       assert.equal(await tools.getByRole('radio', { name: '原文回复', exact: true }).count(), 0);
       assert.equal(await tools.getByRole('heading', { name: '消息处理', exact: true }).count(), 1);
       assert.equal(await tools.getByRole('heading', { name: '对话状态', exact: true }).count(), 1);
-      await tools.getByText('仅输出本回合有变化的条目即可。', { exact: true }).scrollIntoViewIfNeeded();
-      assert.equal(await tools.getByRole('button', { name: '编辑状态栏提示词' }).isDisabled(), true);
+      assert.equal(await tools.getByRole('heading', { name: '模型设置', exact: true }).count(), 0);
+      assert.equal(await tools.getByRole('switch', { name: '低思考模式', exact: true }).count(), 1);
+      assert(await tools.locator('.mm-tools-group').evaluateAll(groups =>
+        groups.every(group => group.scrollHeight <= group.clientHeight + 1)), 'Sections must scroll together without clipping their rows');
+      const editStatus = tools.getByRole('button', { name: '编辑状态栏提示词' });
+      await editStatus.scrollIntoViewIfNeeded();
+      assert.equal(await editStatus.isDisabled(), true);
       assert(await tools.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
         el.querySelector('.mm-dialog-body').scrollWidth <= el.querySelector('.mm-dialog-body').clientWidth + 1));
       if (viewport.width === 320) {
@@ -269,7 +283,7 @@ async function checkLayout(page, viewport) {
       await demo.scrollIntoViewIfNeeded();
       await demo.getByRole('button', { name: '编辑条目', exact: true }).click();
       editor = page.getByRole('dialog', { name: '编辑条目', exact: true });
-      await hitVisible(editor.getByRole('button', { name: '取消编辑', exact: true }), viewport, safe);
+      await hitVisible(editor.getByRole('button', { name: '取消', exact: true }), viewport, safe);
       await hitVisible(editor.getByRole('button', { name: '保存', exact: true }), viewport, safe);
       await screenshot(page, `responsive-safe-area-${viewport.width}.png`);
       await editor.getByRole('button', { name: '取消', exact: true }).click();
@@ -324,6 +338,12 @@ async function checkLayout(page, viewport) {
     await keyboardPage.locator('.mm-card').first().waitFor();
     await keyboardPage.locator('.mm-card[data-id="demo-0"]').getByRole('button', { name: '编辑条目', exact: true }).click();
     const keyboardEditor = keyboardPage.getByRole('dialog', { name: '编辑条目', exact: true });
+    const keyboardSave = keyboardEditor.getByRole('button', { name: '保存', exact: true });
+    const restingPanel = await keyboardPage.locator('.miemie-pm').boundingBox();
+    assert.equal(restingPanel.height,780);
+    assert.equal(restingPanel.width,370);
+    const restingSave = await keyboardSave.boundingBox();
+    const restingContent = await keyboardEditor.getByLabel('内容', { exact: true }).boundingBox();
     await keyboardEditor.getByLabel('内容', { exact: true }).fill(contentText);
     await keyboardPage.evaluate(() => {
       const content = document.querySelector('.mm-editor-dialog textarea');
@@ -334,10 +354,10 @@ async function checkLayout(page, viewport) {
       window.__mmMockVisualViewport.dispatchEvent(new Event('resize'));
       window.__mmMockVisualViewport.dispatchEvent(new Event('scroll'));
     });
-    await keyboardPage.waitForFunction(() => {
+    await keyboardPage.waitForFunction(base => {
       const r = document.querySelector('.miemie-pm').getBoundingClientRect();
-      return Math.abs(r.height - 320) <= 1 && Math.abs(r.top - 110) <= 1;
-    });
+      return Math.abs(r.height - base.height) <= 1 && Math.abs(r.top - base.y - 100) <= 1;
+    }, restingPanel);
     const keyboardState = await keyboardPage.evaluate(() => {
       const r = document.querySelector('.miemie-pm').getBoundingClientRect();
       const content = window.__mmKeyboardContent;
@@ -349,14 +369,28 @@ async function checkLayout(page, viewport) {
       };
     });
     assert.deepEqual(keyboardState, {
-      windowHeight: 844, panel: { x: 10, y: 110, width: 370, height: 320 },
+      windowHeight: 844, panel: { ...restingPanel, y: restingPanel.y + 100 },
       sameContent: true, value: contentText, selection: [5, 16, 'forward'], focused: true,
     });
-    await hitVisible(keyboardEditor.getByRole('button', { name: '保存', exact: true }),
-      { width: 390, height: 440 }, { top: 100, right: 0, bottom: 0, left: 0 });
+    const underKeyboard = await keyboardSave.boundingBox();
+    assert.deepEqual(underKeyboard, { ...restingSave, y: restingSave.y + 100 });
+    assert(underKeyboard.y>440);
+    const editBounds = await keyboardEditor.getByLabel('内容', { exact: true }).boundingBox();
+    assert.deepEqual(editBounds, {...restingContent, y: restingContent.y+100});
+    assert(editBounds.y+editBounds.height>440);
+    const textBottom=await keyboardEditor.getByLabel('内容',{exact:true}).evaluate(t=>
+      t.getBoundingClientRect().top+t.clientTop+t.clientHeight-parseFloat(getComputedStyle(t).paddingBottom));
+    assert(textBottom>426 && textBottom<=440);
     await screenshot(keyboardPage, 'responsive-visual-viewport-keyboard-simulation.png');
     measurements.push({ visualViewportSimulation: keyboardState });
-    receipts.push('模拟visualViewport缩短至340px且上沿偏移100px时，布局视口不变、面板贴合可视区且草稿选区及保存保持可用');
+    await keyboardPage.evaluate(() => {
+      Object.assign(window.__mmMockVisualViewport, { height: 844, offsetTop: 0 });
+      window.__mmMockVisualViewport.dispatchEvent(new Event('resize'));
+    });
+    await keyboardPage.waitForFunction(()=>!document.querySelector('.mm-prompt-editor[data-writing]'));
+    assert.deepEqual(await keyboardSave.boundingBox(),restingSave);
+    await hitVisible(keyboardSave,{width:390,height:844},{top:0,right:0,bottom:0,left:0});
+    receipts.push('模拟键盘将可视区缩短到340px并上移100px，胶囊留在原位，选区和焦点保留，收键盘后可以保存');
     await keyboardContext.close();
     await context.close();
     assert.deepEqual(errors, []);

@@ -1,7 +1,14 @@
 // Copyright (C) 2026 SheepSheepLab
 // SPDX-License-Identifier: GPL-3.0-or-later
+export const presetPanelMotion = {
+  open: 360,
+  close: 280,
+  easing: 'cubic-bezier(.22,.8,.22,1)',
+};
+
 // Presentation only: never owns dialog state, saves or Hub navigation.
-export function createParameterPresentation(host: Window, layer: HTMLElement, entry: HTMLElement) {
+export function createParameterPresentation(host: Window, layer: HTMLElement, entry: HTMLElement,
+  landing: 'panel' | 'entry' = 'panel') {
   const doc = host.document;
   layer.tabIndex = -1;
   const animations = new Set<Animation>();
@@ -13,7 +20,8 @@ export function createParameterPresentation(host: Window, layer: HTMLElement, en
   const preference = host.matchMedia?.('(prefers-reduced-motion: reduce)');
   const motionPreferenceChanged = () => { if (preference?.matches) cancel(); };
   preference?.addEventListener('change', motionPreferenceChanged);
-  async function run(box: HTMLElement, opening: boolean) {
+  async function run(box: HTMLElement, opening: boolean,
+    returnFace?: (size: { width: number; height: number }) => HTMLElement) {
     const priorShell = layer.querySelector<HTMLElement>('.mm-parameter-morph-shell')?.getBoundingClientRect();
     const priorBoxOpacity = layer.dataset.parameterMotion ? host.getComputedStyle(box).opacity : null;
     const priorVeil = layer.querySelector<HTMLElement>('.mm-parameter-morph-veil');
@@ -33,15 +41,19 @@ export function createParameterPresentation(host: Window, layer: HTMLElement, en
       source.bottom <= Math.min(parent.bottom, scroll?.bottom ?? parent.bottom) && source.left >= Math.max(parent.left, scroll?.left ?? parent.left) &&
       source.right <= Math.min(parent.right, scroll?.right ?? parent.right);
     const from = visible ? rect(source) : null, to = rect(target), theme = host.getComputedStyle(box);
-    const duration = opening ? 360 : 280, easing = 'cubic-bezier(.22,.8,.22,1)';
+    const duration = opening ? presetPanelMotion.open : presetPanelMotion.close;
+    const { easing } = presetPanelMotion;
     const veil = doc.createElement('div'); veil.className = 'mm-parameter-morph-veil';
     veil.setAttribute('aria-hidden', 'true'); veil.inert = true; layer.prepend(veil);
     const shell = from ? doc.createElement('div') : null;
+    const revealEntry = !opening && landing === 'entry';
     const visibility = entry.style.visibility, inert = box.inert;
     if (shell) {
       shell.className = 'mm-parameter-morph-shell'; shell.setAttribute('aria-hidden', 'true'); shell.inert = true;
       shell.style.boxShadow = theme.boxShadow;
-      layer.append(shell); entry.style.visibility = 'hidden';
+      shell.style.borderColor = theme.borderColor;
+      layer.append(shell);
+      if (!revealEntry) entry.style.visibility = 'hidden';
     }
     // Keep Escape/Tab routed through the manager while form controls are inert.
     layer.focus({ preventScroll: true });
@@ -65,15 +77,31 @@ export function createParameterPresentation(host: Window, layer: HTMLElement, en
     try {
       const jobs = [play(veil, [{ opacity: priorVeilOpacity ?? (opening ? 0 : 1) }, { opacity: opening ? 1 : 0 }])];
       if (from && shell) {
-        // Resize a blank shell; real form text/controls never stretch or reflow.
-        // Hover may be a translucent tint; the expanding surface stays opaque.
+        // Resize the shell; real form text/controls never stretch or reflow.
+        // Workflow cards have their own on/off surfaces. Read the actual destination
+        // on return, not the editor's theme tokens. Other launchers can be translucent.
         const small = { ...Object.fromEntries(Object.entries(from).map(([key, n]) => [key, `${n}px`])), borderRadius: css.borderRadius,
-          backgroundColor: css.getPropertyValue('--mm-panel').trim() || theme.backgroundColor };
+          backgroundColor: revealEntry ? css.backgroundColor : css.getPropertyValue('--mm-panel').trim() || theme.backgroundColor,
+          ...(!opening && (returnFace || revealEntry) ? { borderColor: css.borderColor, boxShadow: css.boxShadow } : {}) };
         const large = { ...Object.fromEntries(Object.entries(to).map(([key, n]) => [key, `${n}px`])), borderRadius: theme.borderRadius, backgroundColor: theme.backgroundColor };
         const current = priorShell ? { ...large, ...Object.fromEntries(Object.entries(rect(priorShell)).map(([key, n]) => [key, `${n}px`])) } : null;
         jobs.push(play(shell, opening ? [current ?? small, large] : [current ?? large, small]));
         jobs.push(play(box, [{ opacity: priorBoxOpacity ?? (opening ? 0 : 1) }, { opacity: opening ? 1 : 0 }],
           opening ? 120 : 90, opening && priorBoxOpacity === null ? 240 : 0));
+        if (revealEntry) {
+          // Crossfade to the real, still-inert card once the shell is nearly in place.
+          // This preserves the live gradient, icon and switch without a second control.
+          jobs.push(play(shell, [{ opacity: 1 }, { opacity: 0 }], duration * .35, duration * .65));
+        } else if (!opening && returnFace) {
+          // Keep the face at its final dimensions, centred on the moving shell.
+          // It is inert and is removed with the shell, including on cancellation.
+          const face = returnFace(from);
+          shell.append(face);
+          jobs.push(play(face, [
+            { opacity: 0, transform: 'scale(1.045)' },
+            { opacity: 1, transform: 'scale(1)' },
+          ], duration * .75, duration * .2));
+        }
       } else {
         // An off-screen/detached origin cannot be a safe morph destination.
         jobs.push(play(box, opening ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }]));

@@ -1,0 +1,10 @@
+{
+  "port": 17890,
+  "routes": [
+    "http://127.0.0.1:7890",
+    "socks5://127.0.0.1:1080"
+  ],
+  "destinations": [
+    "api.example.com"
+  ]
+}

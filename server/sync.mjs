@@ -6,22 +6,19 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { api, raw, parseCatalog, parseRelease, fileMirrorPath } from '../preset-catalog-data.ts';
 
-const catalogLimit = 1024 * 1024;
-const releaseListLimit = 8 * 1024 * 1024;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
-async function readUpstream(request, url, limit, accept) {
+async function readUpstream(request, url, accept, expectedSize) {
   const response = await request(url, {
     redirect: 'error',
     headers: { Accept: accept },
-    signal: AbortSignal.timeout(15000),
   });
   if (!response.ok || !response.body) throw Error(`GitHub HTTP ${response.status} · ${url}`);
   const chunks = [];
   let length = 0;
   for await (const chunk of response.body) {
     length += chunk.byteLength;
-    if (length > limit) throw Error(`GitHub 文件超出允许大小 · ${url}`);
+    if (expectedSize !== undefined && length > expectedSize) throw Error(`GitHub 文件大小与目录不匹配 · ${url}`);
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, length);
@@ -59,10 +56,16 @@ async function readReleases(request, items) {
     needed.set(item.tag, item.releaseId);
   }
   const releases = [];
-  for (let page = 1; page <= 10 && needed.size; page++) {
-    const body = await readUpstream(request, `${api}?per_page=100&page=${page}`, releaseListLimit, 'application/vnd.github+json');
+  const seenPages = new Set();
+  for (let page = 1; needed.size; page++) {
+    const body = await readUpstream(request, `${api}?per_page=100&page=${page}`, 'application/vnd.github+json');
     const list = JSON.parse(decoder.decode(body));
     if (!Array.isArray(list)) throw Error('GitHub 发行列表格式无效。');
+    if (list.length >= 100) {
+      const identity = JSON.stringify(list.map(value => value?.id));
+      if (seenPages.has(identity)) throw Error('GitHub 返回了重复的发行页，已停止本次同步。');
+      seenPages.add(identity);
+    }
     for (const value of list) {
       const release = parseRelease(value);
       if (!release || needed.get(release.tag) !== release.id || !release.publishedAt) continue;
@@ -78,15 +81,15 @@ async function readReleases(request, items) {
 }
 
 export async function syncPresetDownloads(directory, request = fetch) {
-  const source = await readUpstream(request, `${raw}/main/catalog.json`, catalogLimit, 'application/json');
+  const source = await readUpstream(request, `${raw}/main/catalog.json`, 'application/json');
   const catalog = JSON.parse(decoder.decode(source));
   const items = parseCatalog(catalog);
-  if (!items.length || items.length > 500) throw Error('预设下载目录的文件数量无效。');
+  if (!items.length) throw Error('预设下载目录的文件数量无效。');
   const releases = await readReleases(request, items);
   for (const item of items) {
     const file = join(directory, '.' + fileMirrorPath(item));
     if (await cachedFile(file, item)) continue;
-    const bytes = await readUpstream(request, `${raw}/${encodeURIComponent(item.tag)}/${item.path}`, item.size, 'application/json');
+    const bytes = await readUpstream(request, `${raw}/${encodeURIComponent(item.tag)}/${item.path}`, 'application/json', item.size);
     if (!verified(bytes, item)) throw Error(`文件大小或 SHA-256 不匹配 · ${item.filename}`);
     JSON.parse(decoder.decode(bytes));
     await publish(file, bytes);
