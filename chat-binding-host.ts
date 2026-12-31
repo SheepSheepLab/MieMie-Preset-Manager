@@ -5,6 +5,7 @@ import { bounded, readRetryAfter } from './async-scope';
 import { restoreSavedNativeSwipe, saveMetadataWithSwipeSnapshot } from './native-swipe';
 import { BINDING_NAMESPACE as NS, object, same, nativeChatFilename, parseChat, type ChatIdentity } from './preset-binding';
 import { createNativeReplySaves, observeNativeChatBindingReceipts, type NativeChatBindingReceipt } from './native-chat-binding-receipt';
+import { resolveHostCapabilities, type HostVersionSource } from './host-compat';
 export type GlobalSelectionPreflight = { isCurrent(): boolean } & (
   { readSettings?(): Promise<string | undefined> } | { checkedBinding: unknown }
 );
@@ -75,7 +76,7 @@ interface STWindow extends Window {
   __TAURITAVERN__?: { api?: { chat?: { current?: { handle?(): TTChatHandle } } } };
   toastr?: { warning?: (...args: unknown[]) => unknown; info: (...args: unknown[]) => unknown };
   SillyTavern?: { getContext(): Context };
-  TavernHelper?: { getTavernVersion?(): string; stopGenerationById?(id: string): boolean; builtin?: { saveSettings?: () => Promise<void> } };
+  TavernHelper?: { stopGenerationById?(id: string): boolean; builtin?: { saveSettings?: () => Promise<void> } };
   MieMieMultiplayerLobby?: { generationContext?(payload: unknown): { id: string } | null;
     nativeToolProjection?(subject: unknown): NativeToolProjection | null };
 }
@@ -95,16 +96,22 @@ export function createBindingHost(windowHost: Window, notify?: (message: string)
   const host = windowHost as STWindow;
   const context = () => { const ctx = host.SillyTavern?.getContext(); if (!ctx) throw Error('酒馆上下文不可用。'); return ctx; };
   const initial = context(), source = initial.eventSource, types = initial.eventTypes;
-  const version = host.TavernHelper?.getTavernVersion?.();
-  const usesGroupFileMetadata = !version?.startsWith('1.14.');
-  const classicHost = !('__TAURITAVERN_HOST__' in host);
-  const revisionedSettings = !classicHost && version === '1.19.1';
-  const legacyApplicationEvents = classicHost && /^1\.(?:14|15|16|17|18)\./.test(version ?? '');
+  const hostCompat = resolveHostCapabilities(host as HostVersionSource);
+  const {
+    usesGroupFileMetadata,
+    classicHost,
+    revisionedSettings,
+    legacyApplicationEvents,
+    supportsBindingReceipts,
+    legacyBranchNaming,
+    usesTT119ChatTransport,
+    allowsNativeSaveSettingsFallback,
+    usesPresetApplicationPromise,
+  } = hostCompat;
   // TT 2.5.1 exposes the same loaded account, filename and metadata as the
   // pre-bridge host. It still verifies the file through the native chat reader.
-  const legacyAccount = classicHost ? /^1\.(14|15|16|17)\./.test(version ?? '')
-    : version === '1.19.1' && typeof initial.getCurrentChatId === 'function';
-  const supportsBindingReceipts = version?.startsWith('1.18.') || (classicHost && version?.startsWith('1.19.'));
+  const legacyAccount = classicHost ? hostCompat.legacyClassicAccount
+    : revisionedSettings && typeof initial.getCurrentChatId === 'function';
   for (const key of ['CHAT_CHANGED', 'PRESET_CHANGED', 'OAI_PRESET_CHANGED_BEFORE', 'SETTINGS_UPDATED',
     'GENERATION_STARTED', 'GENERATION_AFTER_COMMANDS', 'CHAT_COMPLETION_SETTINGS_READY', 'GENERATION_ENDED'])
     if (!types[key]) throw Error(`缺少安全绑定所需的原生事件：${key}`);
@@ -188,7 +195,7 @@ export function createBindingHost(windowHost: Window, notify?: (message: string)
     // Older ST versions have no itemized-save event. Require ST's own name
     // format AND the exact parent in this character/group, checked on switch.
     const stem = parent.replace(/ - Branch #\d+$/, '').replace(/^Branch #\d+ - /, '');
-    const matches = /^1\.(14|15)\./.test(version ?? '') ? /^Branch #\d+ - .+/.test(name)
+    const matches = legacyBranchNaming ? /^Branch #\d+ - .+/.test(name)
       : name.startsWith(stem) && /^ - Branch #\d+$/.test(name.slice(stem.length));
     if (!matches) return;
     const binding = previous[NS];
@@ -246,7 +253,7 @@ export function createBindingHost(windowHost: Window, notify?: (message: string)
     const label = '聊天预设绑定读取';
     // TT 2.5 loads chat JSONL in the host realm. Its Web Host does not implement
     // the JSON-array bridge used by /api/chats/get. Never replay a failed read.
-    const tt = !classicHost && version?.startsWith('1.19.')
+    const tt = usesTT119ChatTransport
       ? await (ttReader ??= hostModule(host, '/scripts/tauri/chat/transport.js') as Promise<TTChatReader | undefined>)
       : undefined;
     let result: unknown;
@@ -279,7 +286,7 @@ export function createBindingHost(windowHost: Window, notify?: (message: string)
     // TT's native metadata reader only opens the header. The Web Host lacks
     // this command. A legacy unbound single chat can also lack chat_metadata
     // altogether, which the native JSONL loader accepts and metadata.get rejects.
-    if (!classicHost && version?.startsWith('1.19.') && typeof host.__TAURI_INTERNALS__?.invoke === 'function' &&
+    if (usesTT119ChatTransport && typeof host.__TAURI_INTERNALS__?.invoke === 'function' &&
         target.kind !== 'none' && (target.kind === 'group' || context().chatMetadata[NS] !== undefined) &&
         identity(context()).key === target.key) {
       const handle = host.__TAURITAVERN__?.api?.chat?.current?.handle?.();
@@ -390,7 +397,7 @@ export function createBindingHost(windowHost: Window, notify?: (message: string)
     if (!same(disk, expected) || !same(ctx.extensionSettings[NS], expected))
       throw Error('全局绑定设置已被其他来源修改，未覆盖新状态。');
     let saveNow = host.TavernHelper?.builtin?.saveSettings;
-    if (!saveNow && (revisionedSettings || (classicHost && /^1\.(14|15|16|17|18|19)\./.test(version ?? '')))) {
+    if (!saveNow && allowsNativeSaveSettingsFallback) {
       saveNow = (await nativeScript())?.saveSettings;
       alive();
       if (selection?.isCurrent() === false || !same(ctx.extensionSettings[NS], expected))
@@ -805,7 +812,7 @@ export function createBindingHost(windowHost: Window, notify?: (message: string)
     nativeBusy: () => native.size > 0,
     async waitNativeIdle() {
       alive(); if (!native.size) return;
-      if (classicHost && version?.startsWith('1.19.')) {
+      if (usesPresetApplicationPromise) {
         // The native handler assigns its application promise after dispatching
         // BEFORE. Resume after that handler has returned to capture its result.
         const load = chatLifetime, serial = nativeSerial;

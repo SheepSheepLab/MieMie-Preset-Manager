@@ -27,6 +27,7 @@ import type { NoticeEpochs, ReplyNoticeConfiguration } from './reply-notice-stat
 import { isPendingNativeSwipe } from './native-swipe';
 import { replySlot, type ReplySlot } from './safety-floor';
 import { createContextLog, type ContextLog } from './context-log';
+import { readHostVersion, type HostVersionSource } from './host-compat';
 
 type Listener = (...args: unknown[]) => void;
 type Content = string | Array<{ type: string; text?: string }>;
@@ -64,7 +65,7 @@ interface ChatContext extends DisplayContext, WorkflowChat {
 }
 type ToolsHost = Window & {
   SillyTavern?: { getContext(): ChatContext };
-  TavernHelper?: { getTavernVersion?(): string; builtin?: { promptManager?: { messages?: Collection } } };
+  TavernHelper?: { builtin?: { promptManager?: { messages?: Collection } } };
   toastr?: { error?(message: string, title: string): void; warning?(message: string, title: string): void;
     info?(message: string, title: string): void };
 };
@@ -914,7 +915,7 @@ export function createPresetTools(host: ToolsHost, bridge: WorkflowBridge = {}):
           !request.messages.every((message, index) => message === current.prompt![index])) return;
       current.prompt = undefined;
       const valid = () => attempt === current && sameChat(current);
-      const hostVersion = host.TavernHelper?.getTavernVersion?.() ?? '';
+      const hostVersion = readHostVersion(host as HostVersionSource) ?? '';
       if (current.lowThinking) {
         const result = await applyLowThinking(request, host, valid, hostVersion);
         if (!valid()) return;
