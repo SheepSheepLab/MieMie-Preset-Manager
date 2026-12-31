@@ -105,7 +105,7 @@ const aliases: Record<string, string> = {
 };
 // Native openai.js settingsToUpdate; see docs/COMPATIBILITY.md.
 // Unknown and newer fields always stay in raw.
-const connectionKeys = new Set(`chat_completion_source group_models sort_models openai_model claude_model
+const connectionKeys = new Set(`chat_completion_source group_models sort_models openai_model openai_token_limit_parameter claude_model
 openrouter_model openrouter_use_fallback openrouter_providers openrouter_quantizations openrouter_allow_fallbacks
 openrouter_middleout ai21_model mistralai_model cohere_model perplexity_model groq_model chutes_model siliconflow_model
 siliconflow_endpoint minimax_model minimax_endpoint electronhub_model nanogpt_model nanogpt_provider nanogpt_payg_override
@@ -132,6 +132,7 @@ const firstLiveMinor: Record<string, number> = {
   nanogpt_provider: 18, nanogpt_payg_override: 18, workers_ai_model: 18,
   workers_ai_account_id: 18, tool_call_recurse_limit: 18,
   pollinations_endpoint: 19,
+  openai_token_limit_parameter: 20,
 };
 const mediaSettings114 = ['wrap_in_quotes', 'claude_use_sysprompt', 'use_makersuite_sysprompt',
   'image_inlining', 'video_inlining', 'audio_inlining'];
@@ -147,6 +148,9 @@ const modelMigrations119: Record<string, string> = {
 const liveModelMigrations: ReadonlyArray<{ sinceMinor: number; keys: readonly string[]; map: Record<string, string> }> = [
   { sinceMinor: 19, keys: ['google_model', 'vertexai_model'], map: modelMigrations119 },
 ];
+// 1.20's native migrateChatCompletionSettings falls back invalid values to 'auto'
+// in the live projection only; the saved raw preset remains untouched.
+const validOpenAITokenLimitParameters = new Set<unknown>(['auto', 'max_tokens', 'max_completion_tokens']);
 
 function object(value: unknown): value is Data {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -469,7 +473,9 @@ export async function createSTAdapter(windowHost: Window, toolsLifecycle?: {
       const migration = typeof value === 'string'
         ? liveModelMigrations.find(entry => hostMinor >= entry.sinceMinor && entry.keys.includes(key) && Object.hasOwn(entry.map, value))
         : undefined;
-      const appliedValue = migration ? migration.map[value as string] : value;
+      const appliedValue = migration ? migration.map[value as string]
+        : hostMinor >= 20 && key === 'openai_token_limit_parameter' && !validOpenAITokenLimitParameters.has(value) ? 'auto'
+        : value;
       const activeValue = live[aliases[key] ?? key];
       if (!Object.hasOwn(raw, key) || value === undefined || equal(appliedValue, activeValue)) continue;
       // SillyTavern applies these two switches to native requests immediately.

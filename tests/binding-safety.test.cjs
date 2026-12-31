@@ -7,6 +7,7 @@ const { createPresetBinding } = require('../.test-build/chat-preset-coordinator.
 const { createBindingBridgeSession } = require('../.test-build/binding-bridge-session.js');
 const { bindingBridgeFilename } = require('../.test-build/binding-bridge-transport.js');
 const { createSTAdapter } = require('../.test-build/st-adapter.js');
+const { MAX_CLASSIC_ST_MINOR } = require('../.test-build/host-compat.js');
 const { createController } = require('../.test-build/controller.js');
 const { noticeFailure } = require('../.test-build/reply-notice-data.js');
 const { saveMetadataWithSwipeSnapshot } = require('../.test-build/native-swipe.js');
@@ -240,7 +241,8 @@ async function setupBridge(t, { existing = true, legacy = true, nativeDraft = fa
 test('native binding receipt hooks are restricted to the verified host contracts', async t => {
   for (const [version, tauri, observed, loaded] of [
     ['1.17.0', false, false, false], ['1.18.0', true, true, false],
-    ['1.19.0', true, false, false], ['1.20.0', false, false, false],
+    ['1.19.0', true, false, false], ['1.20.0', false, true, true],
+    ['1.20.0', true, false, false], [`1.${MAX_CLASSIC_ST_MINOR + 1}.0`, false, false, false],
   ]) {
     const f = await bindingNativeHost('1.18.0');
     f.host.TavernHelper.getTavernVersion = () => version;

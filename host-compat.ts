@@ -11,7 +11,7 @@
  * regexes across adapter/binding/tool modules.
  */
 export const MIN_CLASSIC_ST_MINOR = 14;
-export const MAX_CLASSIC_ST_MINOR = 19;
+export const MAX_CLASSIC_ST_MINOR = 20;
 
 export const SUPPORTED_CLASSIC_RANGE = `1.${MIN_CLASSIC_ST_MINOR}.x–1.${MAX_CLASSIC_ST_MINOR}.x`;
 

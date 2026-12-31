@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSTAdapter, PresetOperationError } from '../st-adapter';
+import { MAX_CLASSIC_ST_MINOR, MIN_CLASSIC_ST_MINOR, SUPPORTED_CLASSIC_RANGE } from '../host-compat';
 import { createController } from '../controller';
 import type { RawPreset } from '../contracts';
 import { boundRegexCount, type PresetRegex } from '../preset-regex';
@@ -639,7 +640,7 @@ test('ordinary saves accept an exact native filename containing only non-ASCII s
   assert.equal(f.controls.saveCalls, 1);
 });
 
-for (const version of ['1.18.0', '1.19.0']) {
+for (const version of ['1.18.0', '1.19.0', '1.20.0']) {
 test(version + ' applied preset proof survives unrelated settings saves within the same native preset', async t => {
   const f = fake(version), adapter = await createSTAdapter(f.host);
   t.after(() => adapter.dispose?.());
@@ -891,15 +892,51 @@ test(version + ' legacy migration and unsupported hosts fail before writes', asy
   assert.equal(f.controls.saveCalls, 0);
   adapter.dispose!();
   const helper = (f.host as unknown as { TavernHelper: { getTavernVersion(): string } }).TavernHelper;
-  for (const unsupported of ['1.13.5', '1.20.0']) {
+  for (const unsupported of [`1.${MIN_CLASSIC_ST_MINOR - 1}.5`, `1.${MAX_CLASSIC_ST_MINOR + 1}.0`]) {
     helper.getTavernVersion = () => unsupported;
-    await assert.rejects(createSTAdapter(f.host), /1\.14\.x–1\.19\.x/);
+    await assert.rejects(createSTAdapter(f.host), error => error instanceof Error && error.message.includes(SUPPORTED_CLASSIC_RANGE));
   }
 });
 
 }
 
-for (const version of ['1.18.0', '1.19.0']) {
+test('1.20.0 preserves 1.19 model migration projections and applies openai_token_limit_parameter live checks only from 1.20', async t => {
+  // On 1.19, openai_token_limit_parameter is absent from native settingsToUpdate and stays untouched in raw.
+  const f19 = fake('1.19.0');
+  f19.records.get('A')!.openai_token_limit_parameter = 'max_completion_tokens';
+  f19.live.bind_preset_to_connection = true;
+  f19.live.openai_token_limit_parameter = 'auto';
+  const a19 = await createSTAdapter(f19.host);
+  t.after(() => a19.dispose?.());
+  assert.equal((await a19.read()).raw.openai_token_limit_parameter, 'max_completion_tokens');
+
+  // On 1.20, preview model names still project to stable names, and openai_token_limit_parameter participates in live connection checks.
+  const f20 = fake('1.20.0');
+  f20.records.get('A')!.google_model = 'gemini-3.1-flash-lite-preview';
+  f20.records.get('A')!.openai_token_limit_parameter = 'max_completion_tokens';
+  f20.live.bind_preset_to_connection = true;
+  f20.live.google_model = 'gemini-3.1-flash-lite';
+  f20.live.openai_token_limit_parameter = 'max_completion_tokens';
+  const a20 = await createSTAdapter(f20.host);
+  t.after(() => a20.dispose?.());
+  const snap = await a20.read();
+  assert.equal(snap.raw.google_model, 'gemini-3.1-flash-lite-preview');
+  assert.equal(snap.raw.openai_token_limit_parameter, 'max_completion_tokens');
+
+  // Native unsaved change to openai_token_limit_parameter is rejected when bound to connection.
+  f20.live.openai_token_limit_parameter = 'max_tokens';
+  await assert.rejects(a20.read(), /未保存/);
+  f20.live.bind_preset_to_connection = false;
+  assert.equal((await a20.read()).raw.openai_token_limit_parameter, 'max_completion_tokens');
+
+  // Invalid saved value projects to native 'auto' fallback without modifying raw.
+  f20.records.get('A')!.openai_token_limit_parameter = 'legacy-invalid';
+  f20.live.bind_preset_to_connection = true;
+  f20.live.openai_token_limit_parameter = 'auto';
+  assert.equal((await a20.read()).raw.openai_token_limit_parameter, 'legacy-invalid');
+});
+
+for (const version of ['1.18.0', '1.19.0', '1.20.0']) {
   test(version + ' exact enabled Helper projection is read-only; other native edits still conflict', async () => {
     const f = fake(version);
     Object.assign(f.records.get('A')!, { openai_max_context: 4096, max_context_unlocked: false });
@@ -974,7 +1011,7 @@ test('manual switch waits for slow native preset confirmation beyond the old dea
   } finally { release.resolve(); scope.abort(); adapter.dispose!(); }
 });
 
-for(const version of ['1.14.0','1.15.0','1.16.0','1.17.0','1.18.0','1.19.0']){
+for(const version of ['1.14.0','1.15.0','1.16.0','1.17.0','1.18.0','1.19.0','1.20.0']){
   test(version+' deletes last native preset without a replacement, then creates the first from an empty picker',async()=>{
     const f=fake(version);
     f.records.delete('B');delete f.names.B;
@@ -1249,7 +1286,7 @@ function withNativePromptEditor(version: string) {
   return { ...f, ui, runtime: live };
 }
 
-for (const version of ['1.14.0','1.15.0','1.16.0','1.17.0','1.18.0','1.19.0']) {
+for (const version of ['1.14.0','1.15.0','1.16.0','1.17.0','1.18.0','1.19.0','1.20.0']) {
   test(version+' host turn saves twice immediately and applies one combined edit after the reply', async t => {
     const f = withNativePromptEditor(version);
     const a = await createSTAdapter(f.host);
