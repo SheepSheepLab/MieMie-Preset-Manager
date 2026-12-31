@@ -11,6 +11,7 @@ import { hostModule } from './native-host-module';
 import { sameMigrationSource } from './migration-model';
 import { automaticRegexDisplay, type RegexDisplayContext } from './automatic-regex-display';
 import { attachPresetRegex } from './preset-regex';
+import { resolveHostCapabilities, SUPPORTED_CLASSIC_RANGE, type HostVersionSource } from './host-compat';
 
 type Data = Record<string, unknown>;
 type Listener = (...args: unknown[]) => void;
@@ -48,7 +49,6 @@ type Host = Window & {
   __TAURITAVERN__?: { invoke?: { safeInvoke?(command: 'preset_exists', args: { name: string; apiId: 'openai' }): Promise<unknown> } };
   SillyTavern?: { getContext(): NativeContext };
   TavernHelper?: {
-    getTavernVersion?(): string;
     builtin?: { promptManager?: {
       configuration?: { promptOrder?: { strategy?: string; dummyId?: number } };
       serviceSettings?: Data;
@@ -105,7 +105,7 @@ const aliases: Record<string, string> = {
 };
 // Native openai.js settingsToUpdate; see docs/COMPATIBILITY.md.
 // Unknown and newer fields always stay in raw.
-const connectionKeys = new Set(`chat_completion_source group_models sort_models openai_model claude_model
+const connectionKeys = new Set(`chat_completion_source group_models sort_models openai_model openai_token_limit_parameter claude_model
 openrouter_model openrouter_use_fallback openrouter_providers openrouter_quantizations openrouter_allow_fallbacks
 openrouter_middleout ai21_model mistralai_model cohere_model perplexity_model groq_model chutes_model siliconflow_model
 siliconflow_endpoint minimax_model minimax_endpoint electronhub_model nanogpt_model nanogpt_provider nanogpt_payg_override
@@ -132,18 +132,25 @@ const firstLiveMinor: Record<string, number> = {
   nanogpt_provider: 18, nanogpt_payg_override: 18, workers_ai_model: 18,
   workers_ai_account_id: 18, tool_call_recurse_limit: 18,
   pollinations_endpoint: 19,
+  openai_token_limit_parameter: 20,
 };
 const mediaSettings114 = ['wrap_in_quotes', 'claude_use_sysprompt', 'use_makersuite_sysprompt',
   'image_inlining', 'video_inlining', 'audio_inlining'];
 const modelSettingsBefore118 = ['openrouter_group_models', 'openrouter_sort_models',
   'electronhub_group_models', 'electronhub_sort_models'];
-// 1.19's native migrateChatCompletionSettings changes these values in the live
+// 1.19+'s native migrateChatCompletionSettings changes these values in the live
 // projection only. The manager keeps the original raw model names on disk/export.
 const modelMigrations119: Record<string, string> = {
   'gemini-3.1-flash-lite-preview': 'gemini-3.1-flash-lite',
   'gemini-3.1-flash-image-preview': 'gemini-3.1-flash-image',
   'gemini-3-pro-image-preview': 'gemini-3-pro-image',
 };
+const liveModelMigrations: ReadonlyArray<{ sinceMinor: number; keys: readonly string[]; map: Record<string, string> }> = [
+  { sinceMinor: 19, keys: ['google_model', 'vertexai_model'], map: modelMigrations119 },
+];
+// 1.20's native migrateChatCompletionSettings falls back invalid values to 'auto'
+// in the live projection only; the saved raw preset remains untouched.
+const validOpenAITokenLimitParameters = new Set<unknown>(['auto', 'max_tokens', 'max_completion_tokens']);
 
 function object(value: unknown): value is Data {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -230,20 +237,18 @@ export async function createSTAdapter(windowHost: Window, toolsLifecycle?: {
   remove(name: string): void;
 }): Promise<PresetAdapter> {
   const host = windowHost as Host;
-  const ttFrontend = !!host.__TAURITAVERN_HOST__;
-  const tauriTavern = ttFrontend && typeof host.__TAURI_INTERNALS__?.invoke === 'function';
+  const hostCompat = resolveHostCapabilities(host as HostVersionSource);
+  const { ttFrontend, tauriTavern, version, supportedMinor } = hostCompat;
   const promptManager = host.TavernHelper?.builtin?.promptManager;
   const addsAgentMarkers = tauriTavern && typeof promptManager?.ensureAgentPromptOrderReferences === 'function'
     && typeof promptManager.normalizeAgentPromptMarkerDefinitions === 'function';
   // TT's preset repository writes the filename as the JSON name on every save.
   const prepareSave = tauriTavern ? (name: string, raw: RawPreset): RawPreset => ({ ...raw, name }) : undefined;
   const context = host.SillyTavern?.getContext();
-  const version = host.TavernHelper?.getTavernVersion?.();
-  const minor = typeof version === 'string' ? /^1\.(14|15|16|17|18|19)\.\d+$/.exec(version)?.[1] : undefined;
-  if (!context || !version || !minor) {
-    throw new Error('当前宿主未通过兼容检查。此版本适配 SillyTavern 1.14.x–1.19.x，并需要酒馆助手提供原生版本接口。');
+  if (!context || !version || supportedMinor === undefined) {
+    throw new Error(`当前宿主未通过兼容检查。此版本适配 SillyTavern ${SUPPORTED_CLASSIC_RANGE}，并需要酒馆助手提供原生版本接口。`);
   }
-  const hostMinor = Number(minor);
+  const hostMinor = supportedMinor;
   const liveConnectionKeys = new Set(connectionKeys);
   if (hostMinor < 18) for (const key of modelSettingsBefore118) liveConnectionKeys.add(key);
   if (hostMinor >= 15 && hostMinor < 18) liveConnectionKeys.add('chutes_sort_models');
@@ -465,8 +470,12 @@ export async function createSTAdapter(windowHost: Window, toolsLifecycle?: {
       if (helperProjection && (key === 'max_context_unlocked' || key === 'openai_max_context')) continue;
       if (liveConnectionKeys.has(key) && !live.bind_preset_to_connection) continue;
       const value = raw[key];
-      const appliedValue = minor === '19' && ['google_model', 'vertexai_model'].includes(key)
-        && typeof value === 'string' && Object.hasOwn(modelMigrations119, value) ? modelMigrations119[value] : value;
+      const migration = typeof value === 'string'
+        ? liveModelMigrations.find(entry => hostMinor >= entry.sinceMinor && entry.keys.includes(key) && Object.hasOwn(entry.map, value))
+        : undefined;
+      const appliedValue = migration ? migration.map[value as string]
+        : hostMinor >= 20 && key === 'openai_token_limit_parameter' && !validOpenAITokenLimitParameters.has(value) ? 'auto'
+        : value;
       const activeValue = live[aliases[key] ?? key];
       if (!Object.hasOwn(raw, key) || value === undefined || equal(appliedValue, activeValue)) continue;
       // SillyTavern applies these two switches to native requests immediately.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { hostModule } from './native-host-module';
+import { resolveHostCapabilities, type HostVersionSource } from './host-compat';
 import { customSettingIdentity, excludedKeys, transferGeneration, yamlObject } from './retry-transfer';
 import type { WorkflowConnection, WorkflowStore } from './workflow-settings';
 import { inspectReply, readReply } from './reply-reliability';
@@ -226,7 +227,7 @@ async function environment(host: Window) {
   const api = (host as Window & { SillyTavern?: { libs?: { yaml?: { parse: YamlParser } } } }).SillyTavern;
   // ST 1.14–1.17 save a secret ID on a profile, but their generation backends
   // ignore per-request IDs. Never let them use an unrelated active credential.
-  const version = (host as Window & { TavernHelper?: { getTavernVersion?(): string } }).TavernHelper?.getTavernVersion?.();
+  const { activeSecretOnly } = resolveHostCapabilities(host as HostVersionSource);
   const parse: YamlParser = api?.libs?.yaml?.parse ?? JSON.parse;
   const [secrets, openai] = await Promise.all([
     hostModule(host, '/scripts/secrets.js') as Promise<SecretModule | undefined>,
@@ -238,7 +239,7 @@ async function environment(host: Window) {
     get proxies() { return openai?.proxies ?? []; },
     get models() { return openai?.model_list; },
     secrets, parse, nativeYaml: typeof api?.libs?.yaml?.parse === 'function',
-    activeSecretOnly: /^1\.1[4-7]\./.test(version ?? ''),
+    activeSecretOnly,
   };
 }
 type Env = Awaited<ReturnType<typeof environment>>;

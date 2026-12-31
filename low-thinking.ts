@@ -1,6 +1,8 @@
 // Copyright (C) 2026 SheepSheepLab
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { supportsGemini3LowThinking } from './host-compat';
+
 export interface ThinkingRequest {
   model?: unknown;
   chat_completion_source?: unknown;
@@ -60,7 +62,7 @@ export async function applyLowThinking(request: ThinkingRequest, host: Window, v
   const level = googleLevel(model);
   if (source === 'makersuite' || source === 'vertexai') {
     // 1.14's Gemini converter only configures thinking for 2.5 and the original 3 Pro.
-    const supportsGemini3 = !/^1\.14\./.test(hostVersion) || /^gemini-3-pro(?:$|-)/.test(model);
+    const supportsGemini3 = supportsGemini3LowThinking(hostVersion) || /^gemini-3-pro(?:$|-)/.test(model);
     if (/^gemini-2\.5-(?:pro|flash)(?:$|-)/.test(model) && !/-image(?:$|-)/.test(model)) {
       request.reasoning_effort = 'min';
       return applied;
